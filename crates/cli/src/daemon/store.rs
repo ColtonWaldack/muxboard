@@ -7,6 +7,8 @@ use std::path::Path;
 const FILE: &str = "state.json";
 const BACKUP: &str = "state.json.bak";
 const TEMP: &str = "state.json.tmp";
+/// The layout as it was before the sidebar had folders.
+const OLD_LAYOUT: &str = "state-before-folders.json";
 
 /// Loads the saved model. Returns it with a notice for the user when the file could not be
 /// read; that file is kept as `state.json.bak` and the model starts empty.
@@ -19,6 +21,12 @@ pub fn load(dir: &Path) -> (Model, Option<String>) {
     match serde_json::from_str::<Model>(&text) {
         Ok(mut model) => {
             forget_live_state(&mut model);
+            if !text.contains("\"folders\":") {
+                // A copy first, because this drops rows.
+                let _ = std::fs::write(dir.join(OLD_LAYOUT), &text);
+                model.adopt();
+            }
+            model.settle();
             (model, None)
         }
         Err(err) => set_aside(dir, &err.to_string()),
@@ -32,17 +40,19 @@ fn set_aside(dir: &Path, why: &str) -> (Model, Option<String>) {
     (Model::default(), Some(notice))
 }
 
-/// Clears what is only true while the processes are alive. It includes what agents have said,
-/// which must never reach the disk.
+/// Clears what is only true while the processes are alive. It includes what agents have said and
+/// were asked, which must never reach the disk. Only the title of a session is kept: without it
+/// the tabs would lose their names.
 fn forget_live_state(model: &mut Model) {
     for pane in model.panes.values_mut() {
         pane.state = PaneState::Idle;
         pane.running = None;
         pane.exit_code = None;
         pane.dormant = true;
+        pane.prompt = None;
     }
-    for workspace in &mut model.workspaces {
-        workspace.statuses.clear();
+    for tab in model.workspaces.iter_mut().flat_map(|w| &mut w.tabs) {
+        tab.statuses.clear();
     }
 }
 
@@ -100,7 +110,7 @@ mod tests {
         live.running = Some("cargo".into());
         live.exit_code = Some(1);
         live.dormant = false;
-        model.workspaces[0].statuses.insert("tests".into(), "1 failing".into());
+        model.workspaces[0].tabs[0].statuses.insert("tests".into(), "1 failing".into());
         save(&dir, &model).unwrap();
 
         let (loaded, _) = load(&dir);
@@ -109,7 +119,7 @@ mod tests {
         assert_eq!(pane.running, None);
         assert_eq!(pane.exit_code, None);
         assert!(pane.dormant);
-        assert!(loaded.workspaces[0].statuses.is_empty());
+        assert!(loaded.workspaces[0].tabs[0].statuses.is_empty());
     }
 
     #[test]

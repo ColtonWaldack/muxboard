@@ -11,3 +11,4 @@ pub mod project;
 pub mod protocol;
 pub mod scanner;
 pub mod shellint;
+pub mod title;

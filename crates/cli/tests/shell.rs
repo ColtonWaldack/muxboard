@@ -120,7 +120,7 @@ mod windows {
         let share = Path::new(r"\\wsl.localhost\Ubuntu\usr\share");
         follows_folder_and_command(&mut client, pane, share, "cd share", "sleep 0.7");
         type_into(&mut client, pane, &enter("muxboard status set where wsl"));
-        model_where(&mut client, |m| m.workspaces[0].statuses.get("where").map(String::as_str) == Some("wsl"));
+        model_where(&mut client, |m| m.workspaces[0].tabs[0].statuses.get("where").map(String::as_str) == Some("wsl"));
         type_into(&mut client, pane, &enter("muxboard hooks show claude"));
         let said = read_until(&mut client, pane, b"UserPromptSubmit: /mnt/", WAIT);
         assert!(String::from_utf8_lossy(&said).contains("wsl.localhost"), "it should mean the settings inside WSL");

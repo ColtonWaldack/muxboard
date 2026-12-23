@@ -26,7 +26,7 @@ enum Command {
         #[arg(required = true)]
         text: Vec<String>,
     },
-    /// Show or remove a short text on a workspace's row
+    /// Show or remove a short text on a tab's row
     #[command(subcommand)]
     Status(Status),
     /// Split a pane, and print the new pane's number
@@ -69,13 +69,13 @@ enum Command {
 enum Status {
     Set {
         #[arg(long)]
-        workspace: Option<Id>,
+        pane: Option<Id>,
         key: String,
         text: String,
     },
     Clear {
         #[arg(long)]
-        workspace: Option<Id>,
+        pane: Option<Id>,
         key: String,
     },
 }
@@ -91,6 +91,12 @@ enum Tab {
         /// What to run in it, after --. The default is your shell
         #[arg(last = true)]
         command: Vec<String>,
+    },
+    /// Name a pane's tab. Without a name it goes by its agent's session again
+    Rename {
+        #[arg(long)]
+        pane: Option<Id>,
+        name: Vec<String>,
     },
 }
 
@@ -145,8 +151,8 @@ fn run(command: Command) -> Result<(), String> {
             };
             commands::notify(pane, kind, text.join(" "))
         }
-        Command::Status(Status::Set { workspace, key, text }) => commands::set_status(workspace, key, text),
-        Command::Status(Status::Clear { workspace, key }) => commands::clear_status(workspace, key),
+        Command::Status(Status::Set { pane, key, text }) => commands::set_status(pane, key, text),
+        Command::Status(Status::Clear { pane, key }) => commands::clear_status(pane, key),
         Command::Split { direction, pane, command } => {
             let dir = match direction {
                 Direction::Right => Dir::Right,
@@ -155,6 +161,7 @@ fn run(command: Command) -> Result<(), String> {
             commands::split(pane, dir, command)
         }
         Command::Tab(Tab::New { workspace, name, command }) => commands::new_tab(workspace, name, command),
+        Command::Tab(Tab::Rename { pane, name }) => commands::rename_tab(pane, name.join(" ")),
         Command::Send { pane, enter, text } => commands::send(pane, text, enter),
         Command::List { json } => commands::list(json),
         Command::Hooks(Hooks::Install { agent, dry_run }) => hooks::install(agent, dry_run),

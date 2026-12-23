@@ -3,7 +3,7 @@
 
 use crate::paths::same_path;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Id = u32;
 
@@ -49,6 +49,12 @@ pub struct Pane {
     #[serde(flatten)]
     pub state: PaneState,
     pub exit_code: Option<i32>,
+    /// What the agent in it calls its session. It stays when the agent is gone.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// The start of the first prompt, for agents that do not name their sessions. Never saved.
+    #[serde(default)]
+    pub prompt: Option<String>,
     /// Nothing has been started in it yet. That happens when someone looks at it.
     #[serde(default)]
     pub dormant: bool,
@@ -57,9 +63,33 @@ pub struct Pane {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Tab {
     pub id: Id,
+    /// The name the user gave it. Empty means that it goes by its session, branch or folder.
     pub name: String,
     pub layout: Node,
     pub focused_pane: Id,
+    /// The user chose the folder it is in, so it stays there.
+    #[serde(default)]
+    pub placed: bool,
+    /// Short texts that scripts show on its row.
+    #[serde(default)]
+    pub statuses: BTreeMap<String, String>,
+}
+
+/// A folder in the sidebar. It holds tabs from anywhere, in the order they are shown.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Folder {
+    pub id: Id,
+    pub name: String,
+    /// The repo it was made for. Tabs of that repo go in here by themselves.
+    #[serde(default)]
+    pub root: Option<String>,
+    /// The user made or named it, so it stays when it is empty.
+    #[serde(default)]
+    pub own: bool,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub tabs: Vec<Id>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -73,7 +103,6 @@ pub struct Workspace {
     pub is_worktree: bool,
     pub tabs: Vec<Tab>,
     pub active_tab: Id,
-    pub statuses: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -92,6 +121,11 @@ pub struct Model {
     pub workspaces: Vec<Workspace>,
     #[serde(with = "panes_as_list")]
     pub panes: BTreeMap<Id, Pane>,
+    #[serde(default)]
+    pub folders: Vec<Folder>,
+    /// Tabs outside any folder. The sidebar shows them first.
+    #[serde(default)]
+    pub loose: Vec<Id>,
     pub next_id: Id,
 }
 
@@ -216,6 +250,8 @@ impl Model {
             running: None,
             state: PaneState::Idle,
             exit_code: None,
+            title: None,
+            prompt: None,
             dormant: false,
         };
         self.panes.insert(id, pane);
@@ -224,7 +260,8 @@ impl Model {
 
     fn make_tab(&mut self, name: String, command: Vec<String>, cwd: &str) -> Tab {
         let pane = self.add_pane(command, cwd);
-        Tab { id: self.id(), name, layout: Node::Leaf { pane }, focused_pane: pane }
+        let id = self.id();
+        Tab { id, name, layout: Node::Leaf { pane }, focused_pane: pane, placed: false, statuses: BTreeMap::new() }
     }
 
     fn tab_mut(&mut self, tab: Id) -> Option<&mut Tab> {
@@ -236,7 +273,7 @@ impl Model {
         if !self.repos.iter().any(|r| r.id == repo) {
             return None;
         }
-        let tab = self.make_tab("1".to_string(), command, folder);
+        let tab = self.make_tab(String::new(), command, folder);
         let id = self.id();
         self.workspaces.push(Workspace {
             id,
@@ -246,21 +283,27 @@ impl Model {
             is_worktree,
             active_tab: tab.id,
             tabs: vec![tab],
-            statuses: BTreeMap::new(),
         });
+        self.settle();
         Some(id)
     }
 
-    /// Adds a tab with one pane and makes it active. Returns the new pane.
+    /// Adds a tab with one pane and makes it active. Returns the new pane. It is shown right
+    /// after the tab that was active before.
     pub fn new_tab(&mut self, workspace: Id, name: Option<String>, command: Vec<String>) -> Option<Id> {
         let w = self.workspaces.iter().find(|w| w.id == workspace)?;
         let folder = w.folder.clone();
-        let default_name = (w.tabs.len() + 1).to_string();
-        let tab = self.make_tab(name.unwrap_or(default_name), command, &folder);
+        let beside = w.active_tab;
+        let mut tab = self.make_tab(name.unwrap_or_default(), command, &folder);
         let pane = tab.focused_pane;
+        if let Some((folder, index)) = self.place_of(beside) {
+            tab.placed = self.tab(beside).is_some_and(|beside| beside.placed);
+            self.list_mut(folder)?.insert(index + 1, tab.id);
+        }
         let w = self.workspaces.iter_mut().find(|w| w.id == workspace)?;
         w.active_tab = tab.id;
         w.tabs.push(tab);
+        self.settle();
         Some(pane)
     }
 
@@ -277,7 +320,7 @@ impl Model {
         Some(new)
     }
 
-    /// Puts a workspace under the repo at `root`, which is added if it is not there yet.
+    /// Puts a workspace under the git repo at `root`, which is added if it is not there yet.
     pub fn set_repo(&mut self, workspace: Id, root: &str) {
         if !self.workspaces.iter().any(|w| w.id == workspace) {
             return;
@@ -287,6 +330,10 @@ impl Model {
             w.repo = repo;
         }
         self.repos.retain(|r| self.workspaces.iter().any(|w| w.repo == r.id));
+        for r in self.repos.iter_mut().filter(|r| r.id == repo) {
+            r.git = true;
+        }
+        self.settle();
     }
 
     /// Removes a pane. An emptied tab is removed, then an emptied workspace, then an emptied repo.
@@ -323,6 +370,7 @@ impl Model {
         for pane in &removed {
             self.panes.remove(pane);
         }
+        self.settle();
         removed
     }
 
@@ -338,11 +386,13 @@ impl Model {
         if !self.workspaces.iter().any(|other| other.repo == w.repo) {
             self.repos.retain(|r| r.id != w.repo);
         }
+        self.settle();
         removed
     }
 
+    /// Names a tab. With an empty name it goes by its session again.
     pub fn rename_tab(&mut self, tab: Id, name: &str) -> bool {
-        self.tab_mut(tab).map(|t| t.name = name.to_string()).is_some()
+        self.tab_mut(tab).map(|t| t.name = name.trim().to_string()).is_some()
     }
 
     /// Sets the ratio of the split reached by `path` from the tab's root (0 = first child, 1 = second).
@@ -356,14 +406,152 @@ impl Model {
         }
     }
 
-    pub fn move_workspace(&mut self, workspace: Id, index: usize) -> bool {
-        let Some(from) = self.workspaces.iter().position(|w| w.id == workspace) else {
-            return false;
-        };
-        let w = self.workspaces.remove(from);
-        let to = index.min(self.workspaces.len());
-        self.workspaces.insert(to, w);
+    // ---------- folders in the sidebar ----------
+
+    /// Makes an empty folder, at the top where it is seen.
+    pub fn new_folder(&mut self, name: &str) -> Id {
+        let id = self.id();
+        let folder = Folder { id, name: name.trim().to_string(), root: None, own: true, collapsed: false, tabs: vec![] };
+        self.folders.insert(0, folder);
+        id
+    }
+
+    pub fn rename_folder(&mut self, folder: Id, name: &str) -> bool {
+        let Some(folder) = self.folder_mut(folder).filter(|_| !name.trim().is_empty()) else { return false };
+        folder.name = name.trim().to_string();
+        folder.own = true;
         true
+    }
+
+    /// Removes a folder. Its tabs stay open, outside any folder.
+    pub fn delete_folder(&mut self, folder: Id) -> bool {
+        let Some(at) = self.folders.iter().position(|f| f.id == folder) else { return false };
+        let tabs = self.folders.remove(at).tabs;
+        for tab in &tabs {
+            self.tab_mut(*tab).into_iter().for_each(|tab| tab.placed = true);
+        }
+        self.loose.extend(tabs);
+        true
+    }
+
+    pub fn collapse_folder(&mut self, folder: Id, collapsed: bool) -> bool {
+        self.folder_mut(folder).map(|folder| folder.collapsed = collapsed).is_some()
+    }
+
+    pub fn move_folder(&mut self, folder: Id, index: usize) -> bool {
+        let Some(at) = self.folders.iter().position(|f| f.id == folder) else { return false };
+        let folder = self.folders.remove(at);
+        self.folders.insert(index.min(self.folders.len()), folder);
+        true
+    }
+
+    /// Puts a tab into a folder, or with None outside all of them.
+    pub fn move_tab(&mut self, tab: Id, folder: Option<Id>, index: usize) -> bool {
+        let Some((from, at)) = self.place_of(tab).filter(|_| self.list_mut(folder).is_some()) else { return false };
+        self.list_mut(from).map(|tabs| tabs.remove(at));
+        let Some(tabs) = self.list_mut(folder) else { return false };
+        tabs.insert(index.min(tabs.len()), tab);
+        self.tab_mut(tab).into_iter().for_each(|tab| tab.placed = true);
+        self.settle();
+        true
+    }
+
+    /// Gives every tab one place in the sidebar. A tab that nobody placed goes into the folder
+    /// of its repo, which is made if there is none. Outside a repo it goes into no folder.
+    pub fn settle(&mut self) {
+        let wanted: Vec<(Id, bool, Option<(String, String)>)> = self
+            .workspaces
+            .iter()
+            .flat_map(|w| {
+                let repo = self.repos.iter().find(|r| r.id == w.repo && r.git).map(|r| (r.root.clone(), r.name.clone()));
+                w.tabs.iter().map(move |t| (t.id, t.placed, repo.clone()))
+            })
+            .collect();
+        let mut open: BTreeSet<Id> = wanted.iter().map(|(tab, ..)| *tab).collect();
+        for tabs in std::iter::once(&mut self.loose).chain(self.folders.iter_mut().map(|f| &mut f.tabs)) {
+            tabs.retain(|tab| open.remove(tab)); // Also leaves only the first of two places.
+        }
+        for (tab, placed, repo) in wanted {
+            let place = self.place_of(tab);
+            if placed && place.is_some() {
+                continue;
+            }
+            let folder = repo.map(|(root, name)| self.folder_for(&root, name));
+            if place.is_some_and(|(at, _)| at == folder) {
+                continue;
+            }
+            if let Some((from, at)) = place {
+                self.list_mut(from).map(|tabs| tabs.remove(at));
+            }
+            self.list_mut(folder).into_iter().for_each(|tabs| tabs.push(tab));
+        }
+        self.folders.retain(|f| f.own || !f.tabs.is_empty());
+    }
+
+    /// The folder that a repo's tabs go into. It is made if there is none.
+    fn folder_for(&mut self, root: &str, name: String) -> Id {
+        let is_it = |f: &&Folder| f.root.as_deref().is_some_and(|of| same_path(of, root));
+        if let Some(folder) = self.folders.iter().find(is_it) {
+            return folder.id;
+        }
+        let id = self.id();
+        self.folders.push(Folder { id, name, root: Some(root.to_string()), own: false, collapsed: false, tabs: vec![] });
+        id
+    }
+
+    fn folder_mut(&mut self, folder: Id) -> Option<&mut Folder> {
+        self.folders.iter_mut().find(|f| f.id == folder)
+    }
+
+    /// The tabs in a folder, or with None those outside all folders.
+    fn list_mut(&mut self, folder: Option<Id>) -> Option<&mut Vec<Id>> {
+        match folder {
+            None => Some(&mut self.loose),
+            Some(folder) => self.folder_mut(folder).map(|f| &mut f.tabs),
+        }
+    }
+
+    /// The folder a tab is in, if any, and its position there.
+    fn place_of(&self, tab: Id) -> Option<(Option<Id>, usize)> {
+        let at = |tabs: &Vec<Id>| tabs.iter().position(|other| *other == tab);
+        let loose = at(&self.loose).map(|index| (None, index));
+        loose.or_else(|| self.folders.iter().find_map(|f| Some((Some(f.id), at(&f.tabs)?))))
+    }
+
+    fn tab(&self, tab: Id) -> Option<&Tab> {
+        self.workspaces.iter().flat_map(|w| &w.tabs).find(|t| t.id == tab)
+    }
+
+    /// What a tab is called: the name it was given, else what its agent calls the session, else
+    /// its branch or folder.
+    pub fn title(&self, tab: Id) -> String {
+        let Some(w) = self.workspaces.iter().find(|w| w.tabs.iter().any(|t| t.id == tab)) else { return String::new() };
+        let Some(tab) = self.tab(tab) else { return String::new() };
+        let panes: Vec<&Pane> = tab.layout.panes().iter().filter_map(|pane| self.panes.get(pane)).collect();
+        let session = panes.iter().find_map(|p| p.title.as_ref()).or_else(|| panes.iter().find_map(|p| p.prompt.as_ref()));
+        let name = Some(&tab.name).filter(|name| !name.is_empty()).or(session).or(w.branch.as_ref());
+        name.cloned().unwrap_or_else(|| base_name(&w.folder))
+    }
+
+    /// Takes over a layout from before there were folders. That version numbered its tabs, and
+    /// opened every worktree a repo had, so those that were left as they came are dropped.
+    pub fn adopt(&mut self) {
+        let untouched = |w: &Workspace| {
+            let [tab] = w.tabs.as_slice() else { return false };
+            let Node::Leaf { pane } = tab.layout else { return false };
+            let as_it_came = |pane: &Pane| pane.command.is_empty() && same_path(&pane.cwd, &w.folder);
+            w.is_worktree && tab.name == "1" && self.panes.get(&pane).is_some_and(as_it_came)
+        };
+        let dropped: Vec<Id> = self.workspaces.iter().filter(|w| untouched(w)).map(|w| w.id).collect();
+        for workspace in dropped {
+            self.close_workspace(workspace);
+        }
+        for tab in self.workspaces.iter_mut().flat_map(|w| &mut w.tabs) {
+            if tab.name.chars().all(|c| c.is_ascii_digit()) {
+                tab.name.clear();
+            }
+        }
+        self.settle();
     }
 
     /// Makes `pane` its tab's focused pane and that tab its workspace's active one.
@@ -511,6 +699,7 @@ mod tests {
         m.set_repo(fix, "/code/app/");
         assert_eq!(m.repos.len(), 1, "the one left without workspaces is gone");
         assert_eq!(m.workspaces[1].repo, m.workspaces[0].repo);
+        m.set_repo(main, "/code/app");
         let before = m.clone();
         m.set_repo(main, "/code/app");
         m.set_repo(999, "/code/other");
@@ -593,18 +782,156 @@ mod tests {
         assert!(!m.set_ratio(id, &[0], 0.3), "a leaf has no ratio");
     }
 
-    #[test]
-    fn move_workspace_reorders_the_sidebar() {
+    /// A model with a home tab outside git and a repo with a tab each for main and a worktree.
+    fn with_repo() -> (Model, Id, Id, Id) {
         let mut m = Model::default();
-        let a = m.open_folder("/a", vec![]);
-        let b = m.open_folder("/b", vec![]);
-        let c = m.open_folder("/c", vec![]);
-        assert!(m.move_workspace(c, 0));
-        let order: Vec<Id> = m.workspaces.iter().map(|w| w.id).collect();
-        assert_eq!(order, vec![c, a, b]);
-        assert!(m.move_workspace(c, 99), "an index past the end means last");
-        let order: Vec<Id> = m.workspaces.iter().map(|w| w.id).collect();
-        assert_eq!(order, vec![a, b, c]);
+        let ids = ["/home/x", "/code/app", "/code/app.worktrees/fix"].map(|folder| m.open_folder(folder, vec![]));
+        m.set_repo(ids[1], "/code/app");
+        m.set_repo(ids[2], "/code/app");
+        let tab = |m: &Model, n: usize| m.workspaces[n].tabs[0].id;
+        let (home, main, fix) = (tab(&m, 0), tab(&m, 1), tab(&m, 2));
+        (m, home, main, fix)
+    }
+
+    /// The sidebar as "loose tabs | folder: its tabs | ...".
+    fn sidebar(m: &Model) -> String {
+        let list = |tabs: &[Id]| tabs.iter().map(|tab| m.title(*tab)).collect::<Vec<_>>().join(" ");
+        let folders = m.folders.iter().map(|f| format!("{}: {}", f.name, list(&f.tabs)));
+        std::iter::once(list(&m.loose)).chain(folders).collect::<Vec<_>>().join(" | ")
+    }
+
+    #[test]
+    fn a_repos_tabs_share_a_folder_named_after_it_and_others_stay_outside() {
+        let (m, ..) = with_repo();
+        assert_eq!(sidebar(&m), "x | app: app fix");
+        assert!(!m.folders[0].own);
+    }
+
+    #[test]
+    fn a_folder_made_for_a_repo_goes_with_its_last_tab_but_one_of_the_users_stays() {
+        let (mut m, _, main, fix) = with_repo();
+        m.new_folder("Reviews");
+        assert_eq!(sidebar(&m), "x | Reviews:  | app: app fix");
+        m.close_tab(main);
+        m.close_tab(fix);
+        assert_eq!(sidebar(&m), "x | Reviews: ");
+    }
+
+    #[test]
+    fn a_renamed_folder_is_the_users_and_still_gets_the_repos_tabs() {
+        let (mut m, _, main, fix) = with_repo();
+        let folder = m.folders[0].id;
+        assert!(m.rename_folder(folder, "  Ledger  "));
+        assert!(!m.rename_folder(folder, "  "), "a folder has a name");
+        assert!(!m.rename_folder(999, "x"));
+        m.close_tab(main);
+        m.close_tab(fix);
+        assert_eq!(sidebar(&m), "x | Ledger: ");
+        let again = m.open_folder("/code/app.worktrees/two", vec![]);
+        m.set_repo(again, "/code/app");
+        assert_eq!(sidebar(&m), "x | Ledger: two");
+    }
+
+    #[test]
+    fn a_tab_stays_where_the_user_put_it() {
+        let (mut m, home, main, fix) = with_repo();
+        let reviews = m.new_folder("Reviews");
+        assert!(m.move_tab(fix, Some(reviews), 0));
+        assert!(m.move_tab(home, Some(reviews), 0));
+        assert!(m.move_tab(main, None, 9));
+        assert_eq!(sidebar(&m), "app | Reviews: x fix");
+        m.settle();
+        assert_eq!(sidebar(&m), "app | Reviews: x fix");
+        assert!(m.move_tab(home, Some(reviews), 2), "past itself, to the end");
+        assert_eq!(sidebar(&m), "app | Reviews: fix x");
+        let before = m.clone();
+        assert!(!m.move_tab(999, None, 0) && !m.move_tab(home, Some(999), 0));
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn a_new_tab_appears_right_after_the_one_it_was_opened_from() {
+        let (mut m, _, main, _) = with_repo();
+        let app = m.workspaces[1].id;
+        m.new_tab(app, Some("server".into()), vec![]).unwrap();
+        assert_eq!(sidebar(&m), "x | app: app server fix");
+        let reviews = m.new_folder("Reviews");
+        m.move_tab(main, Some(reviews), 0);
+        m.focus(m.workspaces[1].tabs[0].focused_pane);
+        m.new_tab(app, Some("beside".into()), vec![]).unwrap();
+        assert_eq!(sidebar(&m), "x | Reviews: app beside | app: server fix");
+        m.settle();
+        assert_eq!(sidebar(&m), "x | Reviews: app beside | app: server fix");
+    }
+
+    #[test]
+    fn deleting_a_folder_keeps_its_tabs() {
+        let (mut m, ..) = with_repo();
+        let folder = m.folders[0].id;
+        assert!(m.delete_folder(folder));
+        assert!(!m.delete_folder(folder));
+        assert_eq!(sidebar(&m), "x app fix");
+        m.settle();
+        assert_eq!(sidebar(&m), "x app fix", "they do not go back into a folder by themselves");
+    }
+
+    #[test]
+    fn folders_can_be_reordered_and_collapsed() {
+        let mut m = Model::default();
+        for name in ["c", "b", "a"] {
+            m.new_folder(name);
+        }
+        let last = m.folders[2].id;
+        assert!(m.move_folder(last, 0));
+        assert_eq!(sidebar(&m), " | c:  | a:  | b: ");
+        assert!(m.move_folder(last, 99));
+        assert_eq!(sidebar(&m), " | a:  | b:  | c: ");
+        assert!(m.collapse_folder(last, true) && m.folders[2].collapsed);
+        assert!(!m.move_folder(999, 0) && !m.collapse_folder(999, true));
+    }
+
+    #[test]
+    fn a_tab_goes_by_its_name_then_its_session_then_its_branch() {
+        let (mut m, _, main, _) = with_repo();
+        let pane = m.workspaces[1].tabs[0].focused_pane;
+        m.workspaces[1].branch = Some("feat/csv".into());
+        assert_eq!(m.title(main), "feat/csv");
+        m.panes.get_mut(&pane).unwrap().prompt = Some("Please fix the export".into());
+        assert_eq!(m.title(main), "Please fix the export");
+        m.panes.get_mut(&pane).unwrap().title = Some("Fixing the export".into());
+        assert_eq!(m.title(main), "Fixing the export");
+        let second = m.split(pane, Dir::Right, None).unwrap();
+        m.panes.get_mut(&second).unwrap().title = Some("Something else".into());
+        assert_eq!(m.title(main), "Fixing the export", "the first pane speaks for the tab, whichever is in front");
+        m.rename_tab(main, "  Exports ");
+        assert_eq!(m.title(main), "Exports");
+        m.rename_tab(main, " ");
+        assert_eq!(m.title(main), "Fixing the export", "an empty name gives it back");
+    }
+
+    #[test]
+    fn a_layout_from_before_folders_loses_the_worktrees_nobody_touched() {
+        let (mut m, ..) = with_repo();
+        for w in &mut m.workspaces {
+            w.is_worktree = w.folder.contains("worktrees");
+            w.tabs[0].name = "1".into();
+        }
+        for name in ["split", "moved", "named"] {
+            let w = m.open_folder(&format!("/code/app.worktrees/{name}"), vec![]);
+            m.set_repo(w, "/code/app");
+            let w = m.workspaces.last_mut().unwrap();
+            w.is_worktree = true;
+            w.tabs[0].name = if name == "named" { "agents".into() } else { "1".into() };
+        }
+        let first = |m: &Model, n: usize| m.workspaces[n].tabs[0].focused_pane;
+        let (split, moved) = (first(&m, 3), first(&m, 4));
+        m.split(split, Dir::Right, None);
+        m.panes.get_mut(&moved).unwrap().cwd = "/code/app.worktrees/moved/src".into();
+        (m.folders, m.loose) = (vec![], vec![]);
+
+        m.adopt();
+        assert_eq!(sidebar(&m), "x | app: app split moved agents");
+        assert_eq!(m.panes.len(), 6);
     }
 
     #[test]
@@ -644,7 +971,9 @@ mod tests {
         let right = m.split(pane, Dir::Right, None).unwrap();
         m.split(right, Dir::Down, None);
         m.new_tab(ws, Some("servers".into()), vec!["npm".into(), "run".into(), "dev".into()]);
-        m.workspaces[0].statuses.insert("tests".into(), "1 failing".into());
+        m.workspaces[0].tabs[0].statuses.insert("tests".into(), "1 failing".into());
+        m.new_folder("Later");
+        m.set_repo(ws, "/code/app");
         m.panes.get_mut(&pane).unwrap().state =
             PaneState::Needs { kind: NeedKind::Permission, text: "Bash".into(), since: 42 };
         let json = serde_json::to_string(&m).unwrap();

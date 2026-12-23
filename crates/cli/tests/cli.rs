@@ -62,17 +62,29 @@ fn inside_a_pane_the_command_is_on_the_path_and_knows_its_pane() {
     let enter = if cfg!(windows) { "\r" } else { "\n" };
     type_into(&mut client, pane, &format!("muxboard notify from inside; muxboard status set build ok{enter}"));
     model_where(&mut client, |m| needs(m, pane, NeedKind::Done, "from inside"));
-    model_where(&mut client, |m| m.workspaces[0].statuses.get("build").map(String::as_str) == Some("ok"));
+    model_where(&mut client, |m| m.workspaces[0].tabs[0].statuses.get("build").map(String::as_str) == Some("ok"));
 }
 
 #[test]
 fn status_is_set_and_cleared() {
-    let (daemon, mut client, _) = start();
-    let workspace = next_model(&mut client).workspaces[0].id.to_string();
-    run_ok(&daemon.dir, &["status", "set", "--workspace", &workspace, "tests", "2 failing"]);
-    model_where(&mut client, |m| m.workspaces[0].statuses.get("tests").map(String::as_str) == Some("2 failing"));
-    run_ok(&daemon.dir, &["status", "clear", "--workspace", &workspace, "tests"]);
-    model_where(&mut client, |m| m.workspaces[0].statuses.is_empty());
+    let (daemon, mut client, pane) = start();
+    let pane = pane.to_string();
+    run_ok(&daemon.dir, &["status", "set", "--pane", &pane, "tests", "2 failing"]);
+    model_where(&mut client, |m| m.workspaces[0].tabs[0].statuses.get("tests").map(String::as_str) == Some("2 failing"));
+    run_ok(&daemon.dir, &["status", "clear", "--pane", &pane, "tests"]);
+    model_where(&mut client, |m| m.workspaces[0].tabs[0].statuses.is_empty());
+}
+
+#[test]
+fn a_tab_can_be_named_from_a_script() {
+    let (daemon, mut client, pane) = start();
+    let pane = pane.to_string();
+    run_ok(&daemon.dir, &["tab", "rename", "--pane", &pane, "Fix", "the", "export"]);
+    let model = model_where(&mut client, |m| m.workspaces[0].tabs[0].name == "Fix the export");
+    assert!(run_ok(&daemon.dir, &["list"]).starts_with("Fix the export"));
+    assert_eq!(model.title(model.workspaces[0].tabs[0].id), "Fix the export");
+    run_ok(&daemon.dir, &["tab", "rename", "--pane", &pane]);
+    model_where(&mut client, |m| m.workspaces[0].tabs[0].name.is_empty());
 }
 
 #[test]

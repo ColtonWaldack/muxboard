@@ -87,6 +87,11 @@ impl Attention {
         }
     }
 
+    /// Whether an agent with hooks has a session here.
+    pub fn has_agent(&self) -> bool {
+        self.hooked
+    }
+
     /// A notification or bell in the pane's output.
     pub fn in_band(&mut self, text: &str, focused: bool, now: u64) {
         if !self.hooked {

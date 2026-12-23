@@ -39,7 +39,8 @@ pub fn run(args: &[String]) {
     let input: Value = serde_json::from_slice(&input).unwrap_or(Value::Null);
     let Some(event) = translate(event, &input) else { return };
     if let Ok(mut client) = Client::connect(&paths::data_dir(), "hook") {
-        let _ = client.request(Request::Hook { pane, event });
+        let prompt = input["prompt"].as_str().filter(|_| event == AgentEvent::Prompt).map(str::to_string);
+        let _ = client.request(Request::Hook { pane, event, prompt });
     }
 }
 

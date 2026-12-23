@@ -35,12 +35,12 @@ pub fn notify(pane: Option<Id>, kind: NeedKind, text: String) -> Done {
     ask(Request::Notify { pane: target(pane, "pane")?, kind, text }).map(drop)
 }
 
-pub fn set_status(workspace: Option<Id>, key: String, text: String) -> Done {
-    ask(Request::StatusSet { workspace: target(workspace, "workspace")?, key, text }).map(drop)
+pub fn set_status(pane: Option<Id>, key: String, text: String) -> Done {
+    ask(Request::StatusSet { pane: target(pane, "pane")?, key, text }).map(drop)
 }
 
-pub fn clear_status(workspace: Option<Id>, key: String) -> Done {
-    ask(Request::StatusClear { workspace: target(workspace, "workspace")?, key }).map(drop)
+pub fn clear_status(pane: Option<Id>, key: String) -> Done {
+    ask(Request::StatusClear { pane: target(pane, "pane")?, key }).map(drop)
 }
 
 pub fn split(pane: Option<Id>, dir: Dir, command: Vec<String>) -> Done {
@@ -49,7 +49,18 @@ pub fn split(pane: Option<Id>, dir: Dir, command: Vec<String>) -> Done {
 }
 
 pub fn new_tab(workspace: Option<Id>, name: Option<String>, command: Vec<String>) -> Done {
-    print_new_pane(ask(Request::NewTab { workspace: target(workspace, "workspace")?, name, command })?)
+    print_new_pane(ask(Request::NewTab { workspace: target(workspace, "workspace")?, name, command, folder: None })?)
+}
+
+/// Names the tab that a pane is in. Without a name it goes by its agent's session again.
+pub fn rename_tab(pane: Option<Id>, name: String) -> Done {
+    let (_, tab) = model()?.locate(target(pane, "pane")?).ok_or("no such pane")?;
+    ask(Request::RenameTab { tab, name }).map(drop)
+}
+
+fn model() -> Result<Model, String> {
+    let data = ask(Request::List)?.ok_or("the daemon sent no list")?;
+    serde_json::from_value(data).map_err(|err| err.to_string())
 }
 
 pub fn send(pane: Option<Id>, mut text: String, enter: bool) -> Done {
@@ -66,17 +77,15 @@ pub fn stop() -> Done {
 }
 
 pub fn list(json: bool) -> Done {
-    let data = ask(Request::List)?.ok_or("the daemon sent no list")?;
+    let model = model()?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&data).map_err(|err| err.to_string())?);
+        println!("{}", serde_json::to_string_pretty(&model).map_err(|err| err.to_string())?);
         return Ok(());
     }
-    let model: Model = serde_json::from_value(data).map_err(|err| err.to_string())?;
-    for workspace in &model.workspaces {
-        let name = workspace.branch.as_deref().unwrap_or(&workspace.folder);
-        let statuses: Vec<&str> = workspace.statuses.values().map(String::as_str).collect();
-        println!("{name}  (workspace {})  {}", workspace.id, statuses.join(", "));
-        for tab in &workspace.tabs {
+    let tabs = |tabs: &[Id], indent: &str| {
+        for tab in model.workspaces.iter().flat_map(|w| &w.tabs).filter(|t| tabs.contains(&t.id)) {
+            let statuses: Vec<&str> = tab.statuses.values().map(String::as_str).collect();
+            println!("{indent}{}  {}", model.title(tab.id), statuses.join(", "));
             for pane in tab.layout.panes().iter().filter_map(|id| model.panes.get(id)) {
                 let state = match &pane.state {
                     PaneState::Idle => "idle".to_string(),
@@ -84,9 +93,14 @@ pub fn list(json: bool) -> Done {
                     PaneState::Needs { text, .. } => format!("needs you: {text}"),
                 };
                 let ended = pane.exit_code.map(|code| format!("  exited ({code})")).unwrap_or_default();
-                println!("  {:>4}  tab {:<10}  {}  {state}{ended}", pane.id, tab.name, pane.cwd);
+                println!("{indent}  {:>4}  {}  {state}{ended}", pane.id, pane.cwd);
             }
         }
+    };
+    tabs(&model.loose, "");
+    for folder in &model.folders {
+        println!("{}/", folder.name);
+        tabs(&folder.tabs, "  ");
     }
     Ok(())
 }

@@ -135,23 +135,8 @@ impl Daemon {
         }
     }
 
-    /// Lists the other worktrees of the repo that was opened.
-    pub fn list_worktrees(&self, folder: String) {
-        let work = move || {
-            let at = gitx::checkout(&folder)?;
-            let others = gitx::other_checkouts(&at).unwrap_or_default();
-            Some((folder, at, others))
-        };
-        self.apart(work, |daemon, found| {
-            let Some((folder, at, others)) = found else { return };
-            daemon.looked_up(&folder, Some(at));
-            for other in others {
-                daemon.add_row(other);
-            }
-        });
-    }
-
-    /// Adds a workspace for a checkout that nobody opened. Its shell waits until it is looked at.
+    /// Brings back the row of a worktree that could not be removed. Its shell waits until it is
+    /// looked at.
     fn add_row(&mut self, at: Checkout) {
         if self.model.workspaces.iter().any(|w| same_path(&w.folder, &at.top)) {
             return;
@@ -181,6 +166,18 @@ impl Daemon {
                     let current = gitx::checkout(&root).and_then(|at| at.branch).filter(|name| branches.local.contains(name));
                     let current = current.or_else(|| branches.local.first().cloned());
                     Ok(Some(json!({ "local": branches.local, "remote": branches.remote, "current": current })))
+                };
+                self.apart(work, move |daemon, answer: Answer| daemon.reply(client, id, answer));
+            }
+            Request::Worktrees { repo } => {
+                let root = self.root_of(repo)?;
+                let open: Vec<String> = self.model.workspaces.iter().map(|w| w.folder.clone()).collect();
+                let work = move || {
+                    let at = gitx::checkout(&root).ok_or("This is not a git repo")?;
+                    let all = std::iter::once(at.clone()).chain(gitx::other_checkouts(&at)?);
+                    let closed = all.filter(|at| !open.iter().any(|folder| same_path(folder, &at.top)));
+                    let list: Vec<_> = closed.map(|at| json!({ "folder": at.top, "branch": at.branch })).collect();
+                    Ok(Some(json!(list)))
                 };
                 self.apart(work, move |daemon, answer: Answer| daemon.reply(client, id, answer));
             }
@@ -267,7 +264,9 @@ impl Daemon {
         if let Some(pane) = pane {
             self.do_in(pane, steps);
         }
-        Some(json!({ "workspace": workspace, "pane": pane, "setup_skipped": skipped }))
+        let mut reply = self.where_is(pane?);
+        reply["setup_skipped"] = json!(skipped);
+        Some(reply)
     }
 
     fn remove_worktree(&mut self, client: u64, id: u64, workspace: Id, force: bool) -> Result<(), String> {
@@ -324,7 +323,7 @@ impl Daemon {
         self.model.focus(pane);
         self.touch();
         self.do_in(pane, vec![Step::Type(command.command)]);
-        Ok(Some(json!({ "pane": pane })))
+        Ok(Some(self.where_is(pane)))
     }
 
     // ---------- steps ----------

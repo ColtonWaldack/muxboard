@@ -9,6 +9,8 @@ pub enum Signal {
     /// A notification: OSC 9, OSC 99 or OSC 777.
     Notify { title: String, body: String },
     Bell,
+    /// The title of the terminal's window: OSC 0 or OSC 2.
+    Title(String),
     /// From muxboard's own shell integration: OSC 6973;run;name and OSC 6973;done;code.
     CommandStart { name: String },
     CommandEnd { code: Option<i32> },
@@ -109,6 +111,7 @@ impl Scanner {
         let sequence = String::from_utf8_lossy(&self.sequence).into_owned();
         let (code, rest) = sequence.split_once(';')?;
         match code {
+            "0" | "2" => Some(Signal::Title(clean_text(rest))),
             "7" => folder_from_url(rest).map(Signal::Cwd),
             "9" => osc_9(rest),
             "99" => self.osc_99(rest),
@@ -229,7 +232,7 @@ mod tests {
 
     #[test]
     fn plain_output_and_other_sequences_say_nothing() {
-        assert_eq!(scan(b"hello\r\n\x1b[31mred\x1b[0m \x1b]0;a title\x07\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\"), vec![]);
+        assert_eq!(scan(b"hello\r\n\x1b[31mred\x1b[0m \x1b]1;an icon\x07\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\"), vec![]);
     }
 
     #[test]
@@ -240,7 +243,7 @@ mod tests {
     #[test]
     fn a_bell_that_ends_a_sequence_is_not_a_bell() {
         assert_eq!(scan(b"\x1b]9;hi\x07"), vec![notify("", "hi")]);
-        assert_eq!(scan(b"\x1b]0;title\x07\x07"), vec![Signal::Bell]);
+        assert_eq!(scan(b"\x1b]1;icon\x07\x07"), vec![Signal::Bell]);
     }
 
     #[test]
@@ -298,6 +301,13 @@ mod tests {
                 Signal::CommandEnd { code: None },
             ]
         );
+    }
+
+    #[test]
+    fn a_window_title_is_read_and_an_icon_title_is_not() {
+        assert_eq!(scan("\x1b]0;\u{25d1} Fix; it\x07".as_bytes()), vec![Signal::Title("\u{25d1} Fix; it".into())]);
+        assert_eq!(scan(b"\x1b]2;two\x1b\\"), vec![Signal::Title("two".into())]);
+        assert_eq!(scan(b"\x1b]1;icon\x07\x1b]10;?\x07"), vec![]);
     }
 
     #[test]

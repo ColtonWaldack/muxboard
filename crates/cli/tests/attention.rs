@@ -17,7 +17,7 @@ fn needs_text(model: &Model, pane: Id) -> Option<&str> {
 }
 
 fn hook(client: &mut Client, pane: Id, event: AgentEvent) {
-    ok(client, Request::Hook { pane, event });
+    ok(client, Request::Hook { pane, event, prompt: None });
 }
 
 fn focus(client: &mut Client, pane: Id, window_focused: bool) {
@@ -122,9 +122,8 @@ fn what_agents_say_is_never_written_to_disk() {
     let daemon = TestDaemon::start();
     let mut client = daemon.client();
     let pane = open_shell(&mut client, &daemon.dir);
-    let workspace = ok(&mut client, Request::List).unwrap()["workspaces"][0]["id"].as_u64().unwrap() as Id;
     ok(&mut client, Request::Notify { pane, kind: NeedKind::Done, text: "the secret plan".into() });
-    ok(&mut client, Request::StatusSet { workspace, key: "k".into(), text: "the secret chip".into() });
+    ok(&mut client, Request::StatusSet { pane, key: "k".into(), text: "the secret chip".into() });
     // A change of layout is what makes the daemon save.
     ok(&mut client, Request::Split { pane, dir: Dir::Down, command: None });
     std::thread::sleep(Duration::from_millis(1200));
@@ -137,16 +136,15 @@ fn what_agents_say_is_never_written_to_disk() {
 fn status_chips_are_set_replaced_and_cleared() {
     let daemon = TestDaemon::start();
     let mut client = daemon.client();
-    open_shell(&mut client, &daemon.dir);
+    let pane = open_shell(&mut client, &daemon.dir);
     ok(&mut client, Request::Subscribe);
-    let workspace = next_model(&mut client).workspaces[0].id;
-    let set = |text: &str| Request::StatusSet { workspace, key: "tests".into(), text: text.into() };
+    let set = |text: &str| Request::StatusSet { pane, key: "tests".into(), text: text.into() };
     ok(&mut client, set("2 failing"));
     ok(&mut client, set("1\nfailing"));
-    model_where(&mut client, |m| m.workspaces[0].statuses.get("tests").map(String::as_str) == Some("1 failing"));
-    ok(&mut client, Request::StatusClear { workspace, key: "tests".into() });
-    model_where(&mut client, |m| m.workspaces[0].statuses.is_empty());
-    assert!(client.request(Request::StatusClear { workspace: 9999, key: "x".into() }).unwrap().is_err());
+    model_where(&mut client, |m| m.workspaces[0].tabs[0].statuses.get("tests").map(String::as_str) == Some("1 failing"));
+    ok(&mut client, Request::StatusClear { pane, key: "tests".into() });
+    model_where(&mut client, |m| m.workspaces[0].tabs[0].statuses.is_empty());
+    assert!(client.request(Request::StatusClear { pane: 9999, key: "x".into() }).unwrap().is_err());
 }
 
 #[test]

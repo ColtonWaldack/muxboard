@@ -9,7 +9,7 @@ mod projects;
 mod ptys;
 mod store;
 
-use muxboard_core::attention::Attention;
+use muxboard_core::attention::{AgentEvent, Attention};
 use muxboard_core::ipc::{self, Client};
 use muxboard_core::model::{Id, Model, NeedKind};
 use muxboard_core::project::Trust;
@@ -17,7 +17,7 @@ use muxboard_core::config::Config;
 use muxboard_core::protocol::{version_mismatch, Envelope, Frame, Request, ServerMsg, PROTOCOL_VERSION};
 use muxboard_core::scanner::{clean_text, Scanner, Signal};
 use muxboard_core::shellint::{self, Launch};
-use muxboard_core::{config, gitx, paths};
+use muxboard_core::{config, gitx, paths, title};
 use projects::Step;
 use ptys::{Pty, Ring, CURSOR_REPORT, REPLAY_BYTES};
 use serde_json::{json, Value};
@@ -91,6 +91,8 @@ struct PaneRt {
     at_prompt: bool,
     /// A command was started and its end has not been reported.
     in_command: bool,
+    /// The agent's session is over, so the next prompt begins another.
+    new_session: bool,
 }
 
 impl PaneRt {
@@ -379,30 +381,52 @@ impl Daemon {
             Request::OpenFolder { path, command } => {
                 let path = gitx::plain(Path::new(&path)).to_string_lossy().replacen(r"\\wsl$\", r"\\wsl.localhost\", 1);
                 let workspace = self.model.open_folder(&path, command);
-                self.list_worktrees(path);
-                let pane = self
-                    .model
-                    .workspaces
-                    .iter()
-                    .find(|w| w.id == workspace)
-                    .and_then(|w| w.tabs.iter().find(|t| t.id == w.active_tab))
-                    .map(|t| t.focused_pane);
+                let at = self.model.workspaces.iter().find(|w| w.id == workspace);
+                let tab = at.and_then(|w| w.tabs.iter().find(|t| t.id == w.active_tab));
+                let pane = tab.map(|t| t.focused_pane).ok_or("the folder has no tab")?;
                 self.changed();
-                Ok(Some(json!({ "workspace": workspace, "pane": pane })))
+                Ok(Some(self.where_is(pane)))
             }
-            Request::CloseWorkspace { workspace } => {
-                self.model.close_workspace(workspace);
+            Request::NewTab { workspace, name, command, folder } => {
+                let pane = self.model.new_tab(workspace, name, command).ok_or("no such workspace")?;
+                if let (Some(_), Some((_, tab))) = (folder, self.model.locate(pane)) {
+                    self.model.move_tab(tab, folder, usize::MAX);
+                }
+                self.changed();
+                Ok(Some(self.where_is(pane)))
+            }
+            Request::MoveTab { tab, folder, index } => {
+                let moved = self.model.move_tab(tab, folder, index);
+                self.done(moved, "no such tab or folder")
+            }
+            Request::NewFolder { name } => {
+                let folder = self.model.new_folder(&clean_text(&name));
+                self.touch();
+                Ok(Some(json!({ "folder": folder })))
+            }
+            Request::RenameFolder { folder, name } => {
+                let renamed = self.model.rename_folder(folder, &clean_text(&name));
+                self.done(renamed, "no such folder, or no name")
+            }
+            Request::MoveFolder { folder, index } => {
+                let moved = self.model.move_folder(folder, index);
+                self.done(moved, "no such folder")
+            }
+            Request::CollapseFolder { folder, collapsed } => {
+                let done = self.model.collapse_folder(folder, collapsed);
+                self.done(done, "no such folder")
+            }
+            Request::DeleteFolder { folder } => {
+                let deleted = self.model.delete_folder(folder);
+                self.done(deleted, "no such folder")
+            }
+            Request::CloseFolder { folder } => {
+                let tabs = self.model.folders.iter().find(|f| f.id == folder).ok_or("no such folder")?.tabs.clone();
+                for tab in tabs {
+                    self.model.close_tab(tab);
+                }
                 self.changed();
                 Ok(None)
-            }
-            Request::MoveWorkspace { workspace, index } => {
-                let moved = self.model.move_workspace(workspace, index);
-                self.done(moved, "no such workspace")
-            }
-            Request::NewTab { workspace, name, command } => {
-                let pane = self.model.new_tab(workspace, name, command).ok_or("no such workspace")?;
-                self.changed();
-                Ok(Some(json!({ "pane": pane })))
             }
             Request::CloseTab { tab } => {
                 self.model.close_tab(tab);
@@ -410,7 +434,7 @@ impl Daemon {
                 Ok(None)
             }
             Request::RenameTab { tab, name } => {
-                let renamed = self.model.rename_tab(tab, &name);
+                let renamed = self.model.rename_tab(tab, &clean_text(&name));
                 self.done(renamed, "no such tab")
             }
             Request::Split { pane, dir, command } => {
@@ -456,24 +480,34 @@ impl Daemon {
                 self.refresh(pane);
                 Ok(None)
             }
-            Request::Hook { pane, event } => {
+            Request::Hook { pane, event, prompt } => {
                 let focused = self.is_focused(pane);
-                self.attention(pane)?.agent(event, focused, now());
+                let rt = self.panes.get_mut(&pane).ok_or("no such pane")?;
+                rt.new_session |= event == AgentEvent::Ended;
+                if let (Some(model), Some(name)) = (self.model.panes.get_mut(&pane), prompt.as_deref().and_then(title::of_prompt)) {
+                    if rt.new_session || (model.title.is_none() && model.prompt.is_none()) {
+                        model.title = None;
+                        model.prompt = Some(name);
+                        self.model_dirty = true;
+                    }
+                    rt.new_session = false;
+                }
+                rt.attention.agent(event, focused, now());
                 self.refresh(pane);
                 self.look_at(pane); // An agent changes branches without a prompt in between.
                 Ok(None)
             }
-            Request::StatusSet { workspace, key, text } => {
-                let statuses = self.statuses(workspace)?;
+            Request::StatusSet { pane, key, text } => {
+                let statuses = self.statuses(pane)?;
                 if statuses.len() >= MAX_STATUSES && !statuses.contains_key(&key) {
-                    return Err(format!("a workspace holds at most {MAX_STATUSES} status texts"));
+                    return Err(format!("a tab holds at most {MAX_STATUSES} status texts"));
                 }
                 statuses.insert(key, clean_text(&text));
                 self.model_dirty = true;
                 Ok(None)
             }
-            Request::StatusClear { workspace, key } => {
-                self.statuses(workspace)?.remove(&key);
+            Request::StatusClear { pane, key } => {
+                self.statuses(pane)?.remove(&key);
                 self.model_dirty = true;
                 Ok(None)
             }
@@ -504,6 +538,7 @@ impl Daemon {
             }
             // Taken by `answer_later` before this is reached.
             Request::Branches { .. }
+            | Request::Worktrees { .. }
             | Request::WorktreeCreate { .. }
             | Request::WorktreeRemove { .. }
             | Request::Project { .. }
@@ -527,9 +562,17 @@ impl Daemon {
         self.panes.get_mut(&pane).map(|rt| &mut rt.attention).ok_or_else(|| "no such pane".to_string())
     }
 
-    fn statuses(&mut self, workspace: Id) -> Result<&mut BTreeMap<String, String>, String> {
-        let found = self.model.workspaces.iter_mut().find(|w| w.id == workspace);
-        found.map(|w| &mut w.statuses).ok_or_else(|| "no such workspace".to_string())
+    /// The status texts of the tab that a pane is in.
+    fn statuses(&mut self, pane: Id) -> Result<&mut BTreeMap<String, String>, String> {
+        let (_, tab) = self.model.locate(pane).ok_or("no such pane")?;
+        let found = self.model.workspaces.iter_mut().flat_map(|w| &mut w.tabs).find(|t| t.id == tab);
+        found.map(|t| &mut t.statuses).ok_or_else(|| "no such pane".to_string())
+    }
+
+    /// The reply that names a new pane.
+    fn where_is(&self, pane: Id) -> Value {
+        let (workspace, tab) = self.model.locate(pane).unzip();
+        json!({ "workspace": workspace, "tab": tab, "pane": pane })
     }
 
     fn is_focused(&self, pane: Id) -> bool {
@@ -666,6 +709,7 @@ impl Daemon {
             reports_prompts,
             at_prompt: false,
             in_command: false,
+            new_session: false,
         };
         self.panes.insert(pane, rt);
         self.refresh(pane);
@@ -739,7 +783,7 @@ impl Daemon {
     fn heard(&mut self, pane: Id, signals: Vec<Signal>) {
         let focused = self.is_focused(pane);
         let (Some(rt), Some(model)) = (self.panes.get_mut(&pane), self.model.panes.get_mut(&pane)) else { return };
-        let (cwd, running) = (model.cwd.clone(), model.running.clone());
+        let (cwd, running, session) = (model.cwd.clone(), model.running.clone(), model.title.clone());
         let mut prompted = false;
         for signal in signals {
             match signal {
@@ -758,7 +802,19 @@ impl Daemon {
                     prompted = true;
                     rt.at_prompt = !rt.in_command;
                 }
+                Signal::Title(text) => {
+                    // Other programs set titles too, but only an agent's says what the tab is for.
+                    if rt.attention.has_agent() || model.running.as_deref().is_some_and(title::is_agent) {
+                        if let Some(name) = title::of_session(&text, &model.cwd) {
+                            model.title = Some(name);
+                            rt.new_session = false;
+                        }
+                    }
+                }
                 Signal::CommandStart { name } => {
+                    if title::is_agent(&name) {
+                        (model.title, model.prompt) = (None, None);
+                    }
                     model.running = Some(name).filter(|name| !name.is_empty());
                     rt.command_started();
                 }
@@ -773,7 +829,7 @@ impl Daemon {
                 }
             }
         }
-        let (moved, changed) = (model.cwd != cwd, model.running != running);
+        let (moved, changed) = (model.cwd != cwd || model.title != session, model.running != running);
         if moved {
             self.touch();
         } else if changed {

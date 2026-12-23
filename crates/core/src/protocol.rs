@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 
 const KIND_CONTROL: u8 = 1;
@@ -108,17 +108,34 @@ pub enum Request {
         #[serde(default)]
         command: Vec<String>,
     },
-    CloseWorkspace { workspace: Id },
-    MoveWorkspace { workspace: Id, index: usize },
+    /// Opens a tab where the workspace is. It is shown in `folder`, or after the active tab.
     NewTab {
         workspace: Id,
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
         command: Vec<String>,
+        #[serde(default)]
+        folder: Option<Id>,
     },
     CloseTab { tab: Id },
+    /// Names a tab. With an empty name it goes by its agent's session again.
     RenameTab { tab: Id, name: String },
+    /// Puts a tab into a folder of the sidebar, or without one outside all of them.
+    MoveTab {
+        tab: Id,
+        #[serde(default)]
+        folder: Option<Id>,
+        index: usize,
+    },
+    NewFolder { name: String },
+    RenameFolder { folder: Id, name: String },
+    MoveFolder { folder: Id, index: usize },
+    CollapseFolder { folder: Id, collapsed: bool },
+    /// Removes a folder and keeps its tabs.
+    DeleteFolder { folder: Id },
+    /// Closes every tab in a folder.
+    CloseFolder { folder: Id },
     Split {
         pane: Id,
         dir: Dir,
@@ -136,17 +153,24 @@ pub enum Request {
     },
     /// Marks a pane as needing the user.
     Notify { pane: Id, kind: NeedKind, text: String },
-    /// Something an agent's hook reported.
-    Hook { pane: Id, event: AgentEvent },
-    /// Shows a short text on a workspace's row, under a key of the caller's choice.
-    StatusSet { workspace: Id, key: String, text: String },
-    StatusClear { workspace: Id, key: String },
+    /// Something an agent's hook reported, with the prompt if it was one.
+    Hook {
+        pane: Id,
+        event: AgentEvent,
+        #[serde(default)]
+        prompt: Option<String>,
+    },
+    /// Shows a short text on the row of the pane's tab, under a key of the caller's choice.
+    StatusSet { pane: Id, key: String, text: String },
+    StatusClear { pane: Id, key: String },
     /// Types text into a pane.
     Send { pane: Id, text: String },
     /// Replies with the whole model.
     List,
     /// Replies with a repo's branches, the most recently used first, and the current one.
     Branches { repo: Id },
+    /// Replies with the repo's checkouts that are not open, for choosing one to open.
+    Worktrees { repo: Id },
     /// Adds a worktree and opens it. `start` is typed into its shell once that is ready.
     WorktreeCreate {
         repo: Id,

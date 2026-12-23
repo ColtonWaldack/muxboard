@@ -53,10 +53,6 @@ fn on<'m>(model: &'m Model, branch: &str) -> Option<&'m Workspace> {
     model.workspaces.iter().find(|w| w.branch.as_deref() == Some(branch))
 }
 
-fn first_pane(workspace: &Workspace) -> Id {
-    workspace.tabs[0].layout.panes()[0]
-}
-
 /// Opens the repo and waits until it is known to be one. Returns its workspace and pane.
 fn open_repo(client: &mut Client, repo: &Path) -> (Id, Id) {
     let pane = open_shell(client, repo);
@@ -101,27 +97,35 @@ fn an_agent_that_switches_branches_is_followed() {
     let (_daemon, mut client, repo) = with_repo();
     let (_, pane) = open_repo(&mut client, &repo);
     git(&repo, &["switch", "-q", "-c", "by-agent"]);
-    ok(&mut client, Request::Hook { pane, event: muxboard_core::attention::AgentEvent::Prompt });
+    ok(&mut client, Request::Hook { pane, event: muxboard_core::attention::AgentEvent::Prompt, prompt: None });
     model_where(&mut client, |m| on(m, "by-agent").is_some());
 }
 
 #[test]
-fn opening_a_repo_lists_its_worktrees_but_starts_nothing_in_them() {
+fn opening_a_repo_opens_one_tab_and_its_worktrees_only_on_request() {
     let (daemon, mut client, repo) = with_repo();
-    let there = daemon.dir.join("elsewhere");
-    git(&repo, &["worktree", "add", "-q", "-b", "fix", &there.to_string_lossy()]);
-    let (_, pane) = open_repo(&mut client, &repo);
-    let model = model_where(&mut client, |m| on(m, "fix").is_some());
-    let fix = on(&model, "fix").unwrap();
-    assert!(fix.is_worktree);
-    assert_eq!((model.repos.len(), fix.repo), (1, model.repos[0].id));
-    let waiting = first_pane(fix);
-    assert!(model.panes[&waiting].dormant && !model.panes[&pane].dormant);
+    for name in ["fix", "other"] {
+        git(&repo, &["worktree", "add", "-q", "-b", name, &daemon.dir.join(format!("elsewhere-{name}")).to_string_lossy()]);
+    }
+    open_repo(&mut client, &repo);
+    std::thread::sleep(Duration::from_millis(500));
+    let model: Model = serde_json::from_value(ok(&mut client, Request::List).unwrap()).unwrap();
+    assert_eq!((model.workspaces.len(), model.panes.len()), (1, 1));
 
-    attach_ready(&mut client, waiting);
-    type_into(&mut client, waiting, &enter("git branch --show-current"));
-    read_until(&mut client, waiting, b"fix", WAIT);
-    model_where(&mut client, |m| !m.panes[&waiting].dormant);
+    let repo_id = model.repos[0].id;
+    let closed = |client: &mut Client| {
+        let list = ok(client, Request::Worktrees { repo: repo_id }).unwrap();
+        let mut list: Vec<(String, String)> = list.as_array().unwrap().iter().map(|at| (at["branch"].as_str().unwrap().into(), at["folder"].as_str().unwrap().into())).collect();
+        list.sort();
+        list
+    };
+    let list = closed(&mut client);
+    assert_eq!(list.iter().map(|(branch, _)| branch.as_str()).collect::<Vec<_>>(), ["fix", "other"]);
+    ok(&mut client, Request::OpenFolder { path: list[0].1.clone(), command: plain_shell() });
+    let model = model_where(&mut client, |m| on(m, "fix").is_some());
+    assert_eq!((model.repos.len(), model.folders.len()), (1, 1));
+    assert_eq!(model.folders[0].tabs.len(), 2, "both are in the repo's folder");
+    assert_eq!(closed(&mut client).len(), 1);
 }
 
 #[test]
@@ -131,10 +135,9 @@ fn a_worktree_that_is_opened_is_put_under_its_repo() {
     let there = there.to_string_lossy().trim_start_matches(r"\\?\").to_string();
     git(&repo, &["worktree", "add", "-q", "-b", "fix", &there]);
     open_shell(&mut client, Path::new(&there));
-    let model = model_where(&mut client, |m| on(m, "fix").is_some() && on(m, "main").is_some());
-    assert_eq!(model.repos.len(), 1);
-    assert_eq!(model.repos[0].name, "app");
-    assert!(on(&model, "fix").unwrap().is_worktree && !on(&model, "main").unwrap().is_worktree);
+    let model = model_where(&mut client, |m| on(m, "fix").is_some());
+    assert_eq!((model.repos.len(), model.repos[0].name.as_str(), model.folders[0].name.as_str()), (1, "app", "app"));
+    assert!(on(&model, "fix").unwrap().is_worktree);
 }
 
 #[test]
