@@ -201,3 +201,13 @@ fn hooks_are_installed_where_the_agent_looks_and_removed_without_a_trace() {
     let left: Vec<_> = std::fs::read_dir(&home).unwrap().map(|f| f.unwrap().file_name()).collect();
     assert_eq!(left, ["settings.json"], "no backup is left behind");
 }
+
+#[test]
+fn stop_ends_the_background_process_and_says_when_there_is_none() {
+    let mut daemon = TestDaemon::start();
+    let mut client = daemon.client();
+    open_shell(&mut client, &daemon.dir);
+    assert!(run_ok(&daemon.dir, &["stop"]).contains("has stopped"));
+    assert!(daemon.wait_exit(Duration::from_secs(1)).is_some());
+    assert!(run_ok(&daemon.dir, &["stop"]).contains("not running"), "having nothing to stop is not a failure");
+}

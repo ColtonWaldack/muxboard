@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 
 const KIND_CONTROL: u8 = 1;
@@ -168,6 +168,29 @@ pub enum Request {
     TrustProject { workspace: Id, content: String },
     /// Runs a command from the project file in a tab of its own.
     RunCommand { workspace: Id, name: String },
+    /// Says how much of a pane's `Output` the client has dealt with since the last time. It gets
+    /// no reply. A client that falls too far behind is sent nothing more of that pane until it
+    /// has caught up, and then a `Replay`, so that neither side piles up output.
+    Ack { pane: Id, bytes: usize },
+    /// Forgets a pane's output above the part that is on screen.
+    ClearHistory { pane: Id },
+    /// Replies with the user's settings as they are now.
+    Settings,
+    /// Makes sure there is a settings file and replies with its path.
+    SettingsFile,
+    /// Finds which of these names, as they stand in a pane's output, are files or folders.
+    FindPaths { pane: Id, names: Vec<String> },
+}
+
+/// What a daemon answers to a client that speaks another version.
+pub fn version_mismatch(client: u32) -> String {
+    format!("protocol version mismatch: the daemon speaks {PROTOCOL_VERSION}, the client {client}")
+}
+
+/// The version of the daemon that gave this answer. None if it is about something else.
+pub fn version_spoken(answer: &str) -> Option<u32> {
+    let (_, rest) = answer.split_once("the daemon speaks ")?;
+    rest.split(',').next()?.trim().parse().ok()
 }
 
 /// A request plus the id its reply will echo.
@@ -305,6 +328,15 @@ mod tests {
         let json = r#"{"id":7,"type":"split","pane":3,"dir":"right"}"#;
         let parsed: Envelope = Frame::Control(json.into()).parse().unwrap();
         assert_eq!(parsed, Envelope { id: 7, request: Request::Split { pane: 3, dir: Dir::Right, command: None } });
+    }
+
+    #[test]
+    fn a_daemon_of_another_version_can_be_told_apart() {
+        assert_eq!(version_spoken(&version_mismatch(7)), Some(PROTOCOL_VERSION));
+        // Word for word what the versions before this one say.
+        let old = "protocol version mismatch: the daemon speaks 2, the client 4";
+        assert_eq!(version_spoken(old), Some(2));
+        assert_eq!(version_spoken("say hello first"), None);
     }
 
     #[test]

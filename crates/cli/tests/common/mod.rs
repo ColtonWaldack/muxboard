@@ -99,8 +99,13 @@ impl TestDaemon {
             "Get-CimInstance Win32_Process -Filter 'ParentProcessId={}' | ForEach-Object {{ $_.Name + ' ' + $_.ProcessId }}",
             self.child.id()
         );
-        let output = Command::new("pwsh.exe").args(["-NoProfile", "-Command", &script]).output().expect("list processes");
-        String::from_utf8_lossy(&output.stdout).lines().map(String::from).collect()
+        pwsh(&script).lines().map(String::from).collect()
+    }
+
+    /// Ends the daemon the way a crash does, with no chance to clean up.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 
     /// Stops the daemon but keeps its data folder. Returns the folder.
@@ -126,6 +131,15 @@ impl Drop for TestDaemon {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+/// What a PowerShell script prints.
+#[cfg(windows)]
+pub fn pwsh(script: &str) -> String {
+    use std::os::windows::process::CommandExt;
+    let mut command = Command::new("pwsh.exe");
+    command.args(["-NoProfile", "-Command", script]).creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    String::from_utf8_lossy(&command.output().expect("run PowerShell").stdout).trim().to_string()
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {

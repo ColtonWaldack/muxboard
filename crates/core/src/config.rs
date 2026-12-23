@@ -16,13 +16,43 @@ pub struct Config {
     pub notification_sound: bool,
     /// The shell for new terminals, with its arguments. Empty means the system's own.
     pub shell: Vec<String>,
+    /// What a new worktree can start with, besides a shell.
+    pub start: Vec<Start>,
+    /// The font for terminals. Empty means the system's monospaced font.
+    pub font_family: String,
+    pub font_size: f32,
+    /// The size of the whole interface, where 1 is normal.
+    pub ui_zoom: f32,
+    /// How many lines each terminal keeps to scroll back to.
+    pub scrollback: u32,
+    /// The program that opens files, with its arguments. `{file}` and `{line}` stand for what
+    /// was clicked. Empty means VS Code if it is there, else a plain text editor.
+    pub editor: Vec<String>,
     /// Let shells report their folder and the command in progress. Applies to new terminals.
     pub shell_integration: bool,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Start {
+    pub name: String,
+    pub command: String,
+}
+
 impl Default for Config {
     fn default() -> Config {
-        Config { keymap: BTreeMap::new(), notification_sound: false, shell: vec![], shell_integration: true }
+        let start = |name: &str, command: &str| Start { name: name.into(), command: command.into() };
+        Config {
+            keymap: BTreeMap::new(),
+            notification_sound: false,
+            shell: vec![],
+            start: vec![start("Claude Code", "claude"), start("Codex", "codex")],
+            font_family: String::new(),
+            font_size: 13.0,
+            ui_zoom: 1.0,
+            scrollback: 10_000,
+            editor: vec![],
+            shell_integration: true,
+        }
     }
 }
 
@@ -34,10 +64,26 @@ pub fn load(dir: &Path) -> (Config, Option<String>) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (Config::default(), None),
         Err(err) => return (Config::default(), Some(format!("{FILE} could not be read: {err}"))),
     };
-    match serde_json::from_str(&text) {
-        Ok(config) => (config, None),
+    match serde_json::from_str::<Config>(text.trim_start_matches('\u{feff}')) {
+        Ok(mut config) => {
+            config.font_size = config.font_size.clamp(6.0, 72.0);
+            config.ui_zoom = config.ui_zoom.clamp(0.5, 3.0);
+            config.scrollback = config.scrollback.min(100_000);
+            (config, None)
+        }
         Err(err) => (Config::default(), Some(format!("{FILE} was ignored because it is not valid: {err}"))),
     }
+}
+
+/// Makes sure there is a settings file, with the defaults to start from. Returns its path.
+pub fn create(dir: &Path) -> std::io::Result<std::path::PathBuf> {
+    let file = dir.join(FILE);
+    match std::fs::File::create_new(&file) {
+        Ok(new) => serde_json::to_writer_pretty(new, &Config::default())?,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err),
+    }
+    Ok(file)
 }
 
 #[cfg(test)]
@@ -77,8 +123,26 @@ mod tests {
     }
 
     #[test]
+    fn sizes_that_would_make_the_window_unusable_are_pulled_back() {
+        let wild = r#"{"font_size":900,"ui_zoom":0,"scrollback":4000000000}"#;
+        let (config, notice) = load(&dir_with("wild", Some(wild)));
+        assert_eq!((config.font_size, config.ui_zoom, config.scrollback), (72.0, 0.5, 100_000));
+        assert_eq!(notice, None);
+    }
+
+    #[test]
+    fn a_settings_file_is_written_only_where_there_is_none() {
+        let dir = dir_with("create", None);
+        assert_eq!(create(&dir).unwrap(), dir.join(FILE));
+        assert_eq!(load(&dir), (Config::default(), None));
+        std::fs::write(dir.join(FILE), "{ mine").unwrap();
+        create(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "{ mine");
+    }
+
+    #[test]
     fn unknown_settings_are_ignored() {
-        let dir = dir_with("unknown", Some(r#"{"font_size":14}"#));
+        let dir = dir_with("unknown", Some(r#"{"no_such_setting":14}"#));
         assert_eq!(load(&dir), (Config::default(), None));
     }
 

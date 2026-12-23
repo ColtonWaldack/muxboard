@@ -1,9 +1,9 @@
 //! The commands that talk to the daemon.
 
-use muxboard_core::ipc::Client;
+use muxboard_core::ipc::{self, Client};
 use muxboard_core::model::{Dir, Id, Model, NeedKind, PaneState};
 use muxboard_core::paths;
-use muxboard_core::protocol::Request;
+use muxboard_core::protocol::{Request, PROTOCOL_VERSION};
 use serde_json::Value;
 
 type Done = Result<(), String>;
@@ -57,6 +57,12 @@ pub fn send(pane: Option<Id>, mut text: String, enter: bool) -> Done {
         text.push('\r'); // What the Enter key sends, on every platform.
     }
     ask(Request::Send { pane: target(pane, "pane")?, text }).map(drop)
+}
+
+pub fn stop() -> Done {
+    let there_was = ipc::stop(&paths::data_dir(), PROTOCOL_VERSION).map_err(|err| err.to_string())?;
+    println!("muxboard {}", if there_was { "has stopped" } else { "is not running" });
+    Ok(())
 }
 
 pub fn list(json: bool) -> Done {

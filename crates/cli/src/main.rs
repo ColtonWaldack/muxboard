@@ -59,6 +59,8 @@ enum Command {
     /// Add, remove or show muxboard's hooks in an agent's own settings
     #[command(subcommand)]
     Hooks(Hooks),
+    /// End the background process, and with it every terminal
+    Stop,
     /// Run the background process that owns the terminals
     Daemon,
 }
@@ -158,6 +160,7 @@ fn run(command: Command) -> Result<(), String> {
         Command::Hooks(Hooks::Install { agent, dry_run }) => hooks::install(agent, dry_run),
         Command::Hooks(Hooks::Uninstall { agent }) => hooks::uninstall(agent),
         Command::Hooks(Hooks::Show { agent }) => hooks::show(agent),
+        Command::Stop => commands::stop(),
         Command::Daemon => daemon::run().map_err(|err| err.to_string()),
     }
 }

@@ -1,7 +1,7 @@
 //! Repos: following branches, worktrees and the project file. Git and the disk can take their
 //! time, so that part runs on other threads and the rest follows here once they are done.
 
-use super::{Answer, Daemon, Msg};
+use super::{files, Answer, Daemon, Msg};
 use muxboard_core::gitx::{self, Checkout};
 use muxboard_core::model::{Id, Workspace};
 use muxboard_core::paths::same_path;
@@ -229,6 +229,17 @@ impl Daemon {
                     let answer = found.and_then(|found| daemon.run_command(workspace, &name, found));
                     daemon.reply(client, id, answer);
                 });
+            }
+            Request::FindPaths { pane, names } => {
+                let cwd = self.model.panes.get(&pane).ok_or("no such pane")?.cwd.clone();
+                let workspace = self.model.locate(pane).and_then(|(workspace, _)| self.workspace(workspace).ok());
+                let bases = [Some(cwd), workspace.map(|w| w.folder.clone())].into_iter().flatten().collect::<Vec<_>>();
+                let work = move || {
+                    let home = super::home_dir();
+                    let found = names.iter().take(files::MAX_NAMES).map(|name| files::find(name, &bases, &home));
+                    Ok(Some(found.collect()))
+                };
+                self.apart(work, move |daemon, answer: Answer| daemon.reply(client, id, answer));
             }
             other => return Ok(Some(other)),
         }

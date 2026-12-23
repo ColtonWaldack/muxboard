@@ -1,7 +1,7 @@
 //! The daemon's local socket: listening on it, and a small client for it.
 
 use crate::paths;
-use crate::protocol::{read_frame, write_frame, Envelope, Frame, Request, ServerMsg, PROTOCOL_VERSION};
+use crate::protocol::{read_frame, version_spoken, write_frame, Envelope, Frame, Request, ServerMsg, PROTOCOL_VERSION};
 pub use interprocess::local_socket::Stream;
 use interprocess::local_socket::{prelude::*, Listener, ListenerOptions, Name};
 use serde_json::Value;
@@ -77,6 +77,28 @@ pub fn listen(data_dir: &Path) -> io::Result<Listener> {
         options.mode(0o600)
     };
     options.create_sync()
+}
+
+/// Ends the daemon of this data folder and everything in its terminals, whichever version of the
+/// protocol it speaks, and waits until it is gone. Returns whether there was one.
+pub fn stop(data_dir: &Path, version: u32) -> io::Result<bool> {
+    let Ok(mut client) = Client::connect_raw(data_dir) else { return Ok(false) };
+    let hello = |version| Request::Hello { version, client: "stop".to_string() };
+    if let Err(why) = client.request(hello(version))? {
+        // Saying hello in its own version is enough, because this one request never changed.
+        let spoken = version_spoken(&why).ok_or_else(|| io::Error::other(why))?;
+        client.request(hello(spoken))?.map_err(io::Error::other)?;
+    }
+    let _ = client.request(Request::StopAll); // It may be gone before it answers.
+    drop(client);
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    while connect_stream(data_dir).is_ok() {
+        if Instant::now() > deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the background process does not end"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(true)
 }
 
 impl Drop for Client {

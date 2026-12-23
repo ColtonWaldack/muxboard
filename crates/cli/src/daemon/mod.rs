@@ -2,6 +2,9 @@
 //! every other thread only sends it messages.
 
 mod clients;
+mod files;
+#[cfg(windows)]
+mod job;
 mod projects;
 mod ptys;
 mod store;
@@ -10,14 +13,15 @@ use muxboard_core::attention::Attention;
 use muxboard_core::ipc::{self, Client};
 use muxboard_core::model::{Id, Model, NeedKind};
 use muxboard_core::project::Trust;
-use muxboard_core::protocol::{Envelope, Frame, Request, ServerMsg, PROTOCOL_VERSION};
+use muxboard_core::config::Config;
+use muxboard_core::protocol::{version_mismatch, Envelope, Frame, Request, ServerMsg, PROTOCOL_VERSION};
 use muxboard_core::scanner::{clean_text, Scanner, Signal};
 use muxboard_core::shellint::{self, Launch};
 use muxboard_core::{config, gitx, paths};
 use projects::Step;
 use ptys::{Pty, Ring, CURSOR_REPORT, REPLAY_BYTES};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -28,9 +32,16 @@ const STARTUP_GRACE: Duration = Duration::from_secs(30);
 /// Model snapshots go out at most this often.
 const PUSH_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_STATUSES: usize = 20;
+/// Erases what has scrolled off the screen.
+const CLEAR_HISTORY: &[u8] = b"\x1b[3J";
 /// Where the shell integration scripts are, inside the data folder.
 const SHELL_FILES: &str = "shell";
-const IDLE_TICK: Duration = Duration::from_millis(250);
+/// A busy program's output comes in tiny pieces, and every piece costs a trip to the window. So
+/// the first is passed on at once, and what follows is gathered for this long or up to this size.
+const GATHER: Duration = Duration::from_millis(5);
+const MAX_GATHER: usize = 64 * 1024;
+/// How much of a pane's output may be on its way to a client before it counts as behind.
+const MAX_BEHIND: usize = 1024 * 1024;
 /// How long the daemon may take to close its terminals' consoles before it exits anyway.
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 /// The state file is written once the model has been quiet for this long.
@@ -50,13 +61,26 @@ struct ClientState {
     out: SyncSender<Frame>,
     hello: bool,
     subscribed: bool,
-    attached: HashSet<Id>,
+    attached: HashMap<Id, Flow>,
 }
+
+/// What a client was sent of a pane and has not dealt with yet.
+#[derive(Clone, Copy, Default)]
+struct Flow {
+    bytes: usize,
+    /// It was behind when there was more, so it needs a replay once it has caught up.
+    missed: bool,
+}
+
+
 
 /// What the daemon keeps for a pane beyond the model: its replay buffer, what its output and
 /// its agent have said, and, while the process is alive, its pty.
 struct PaneRt {
     ring: Ring,
+    /// Output that is in the ring but was not passed on yet, and when some last was.
+    held: Vec<u8>,
+    passed_on: Instant,
     pty: Option<Pty>,
     scanner: Scanner,
     attention: Attention,
@@ -89,6 +113,10 @@ pub struct Daemon {
     /// Folders to read the branch of.
     lookups: Sender<String>,
     trust: Trust,
+    /// The last settings that could be read.
+    config: Config,
+    /// Something to tell the user once a window asks for the settings.
+    notice: Option<String>,
     started: Instant,
     had_client: bool,
     stopping: bool,
@@ -111,7 +139,7 @@ pub fn run() -> io::Result<()> {
     let (events, rx) = mpsc::channel();
     clients::accept_loop(listener, events.clone());
     let (model, notice) = store::load(&dir);
-    if let Some(notice) = notice {
+    if let Some(notice) = &notice {
         eprintln!("muxboard daemon: {notice}");
     }
     if let Err(err) = shellint::write_files(&dir.join(SHELL_FILES)) {
@@ -120,6 +148,8 @@ pub fn run() -> io::Result<()> {
     let daemon = Daemon {
         lookups: projects::follow_branches(events.clone()),
         trust: Trust::load(&dir),
+        config: Config::default(),
+        notice,
         dir,
         unsaved: None,
         model,
@@ -155,10 +185,9 @@ fn home_dir() -> PathBuf {
     home.map(PathBuf::from).filter(|dir| dir.is_dir()).unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// The folder to start a pane in: its own if that still exists, else its workspace's folder,
-/// else the home folder.
-fn start_dir(cwd: &str, workspace_folder: &str) -> PathBuf {
-    [cwd, workspace_folder].into_iter().map(PathBuf::from).find(|dir| dir.is_dir()).unwrap_or_else(home_dir)
+/// The folder to start a pane in: the first of these that still exists, else the home folder.
+fn start_dir(wanted: &[&str]) -> PathBuf {
+    wanted.iter().map(PathBuf::from).find(|dir| dir.is_dir()).unwrap_or_else(home_dir)
 }
 
 /// What to run for a pane, and in which folder. An empty command means the user's shell, or for
@@ -166,9 +195,9 @@ fn start_dir(cwd: &str, workspace_folder: &str) -> PathBuf {
 fn command_and_folder(
     command: &[String],
     shell: &[String],
-    cwd: &str,
-    workspace_folder: &str,
+    folders: &[&str],
 ) -> (Vec<String>, PathBuf) {
+    let cwd = folders[0];
     let inside = shellint::wsl_folder(cwd).filter(|_| cfg!(windows));
     let mut argv = match (command, &inside) {
         ([], Some((distribution, _))) => vec!["wsl.exe".into(), "-d".into(), distribution.clone()],
@@ -176,7 +205,7 @@ fn command_and_folder(
         ([], None) => ptys::default_shell(),
         _ => command.to_vec(),
     };
-    let Some((_, path)) = inside else { return (argv, start_dir(cwd, workspace_folder)) };
+    let Some((_, path)) = inside else { return (argv, start_dir(folders)) };
     if shellint::program_name(&argv[0]) == "wsl" && !argv.iter().any(|arg| arg == "--cd") {
         argv.splice(1..1, ["--cd".to_string(), path]);
         // The folder is given to wsl.exe itself. Touching it from here could block for seconds,
@@ -206,17 +235,26 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 impl Daemon {
     fn run(mut self, rx: Receiver<Msg>) {
         while !self.stopping && !self.should_exit() {
-            let mut wait = IDLE_TICK;
+            // With a client or a terminal, only a message can change anything.
+            let mut wait = if self.had_client { Duration::MAX } else { STARTUP_GRACE };
             if self.model_dirty {
                 wait = wait.min(PUSH_INTERVAL.saturating_sub(self.last_push.elapsed()));
             }
             if let Some(changed) = self.unsaved {
                 wait = wait.min(SAVE_DELAY.saturating_sub(changed.elapsed()));
             }
-            match rx.recv_timeout(wait) {
+            if self.panes.values().any(|rt| !rt.held.is_empty()) {
+                wait = wait.min(GATHER);
+            }
+            match rx.recv_timeout(wait.min(Duration::from_secs(3600))) {
                 Ok(msg) => self.handle(msg),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
+            }
+            let due = |rt: &PaneRt| !rt.held.is_empty() && rt.passed_on.elapsed() >= GATHER;
+            let due: Vec<Id> = self.panes.iter().filter(|(_, rt)| due(rt)).map(|(pane, _)| *pane).collect();
+            for pane in due {
+                self.pass_on(pane);
             }
             if self.model_dirty && self.last_push.elapsed() >= PUSH_INTERVAL {
                 self.push_model();
@@ -241,7 +279,7 @@ impl Daemon {
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Connected { client, out } => {
-                let state = ClientState { out, hello: false, subscribed: false, attached: HashSet::new() };
+                let state = ClientState { out, hello: false, subscribed: false, attached: HashMap::new() };
                 self.clients.insert(client, state);
             }
             Msg::Gone { client } => self.drop_client(client),
@@ -250,6 +288,9 @@ impl Daemon {
                     // The client closes its end once it reads this, which arrives here as `Gone`.
                     Some(Envelope { request: Request::Bye, .. }) => {
                         self.send(client, Frame::control(&ServerMsg::Bye));
+                    }
+                    Some(Envelope { request: Request::Ack { pane, bytes }, .. }) => {
+                        self.caught_up(client, pane, bytes);
                     }
                     Some(Envelope { id, request }) => {
                         let known = self.clients.get(&client).is_some_and(|c| c.hello);
@@ -293,9 +334,7 @@ impl Daemon {
         match request {
             Request::Hello { version, .. } => {
                 if version != PROTOCOL_VERSION {
-                    return Err(format!(
-                        "protocol version mismatch: the daemon speaks {PROTOCOL_VERSION}, the client {version}"
-                    ));
+                    return Err(version_mismatch(version));
                 }
                 self.clients.get_mut(&client).ok_or("unknown client")?.hello = true;
                 self.had_client = true;
@@ -314,8 +353,9 @@ impl Daemon {
                     self.start(pane, Ring::new(REPLAY_BYTES));
                     self.touch();
                 }
+                self.pass_on(pane);
                 let replay = self.panes.get(&pane).ok_or("no such pane")?.ring.snapshot();
-                self.clients.get_mut(&client).ok_or("unknown client")?.attached.insert(pane);
+                self.clients.get_mut(&client).ok_or("unknown client")?.attached.insert(pane, Flow::default());
                 if !replay.is_empty() {
                     self.send(client, Frame::Replay { pane, data: replay });
                 }
@@ -439,14 +479,41 @@ impl Daemon {
                 Ok(None)
             }
             Request::List => Ok(Some(serde_json::to_value(&self.model).map_err(|err| err.to_string())?)),
+            Request::Ack { .. } => Ok(None), // Dealt with in `handle`, without a reply.
+            Request::ClearHistory { pane } => {
+                self.panes.get(&pane).ok_or("no such pane")?;
+                // As part of the output, so that later replays forget it as well.
+                self.output(pane, CLEAR_HISTORY.to_vec());
+                Ok(None)
+            }
+            Request::Settings => {
+                let mistake = self.read_settings();
+                let notice = self.notice.take();
+                Ok(Some(json!({ "config": self.config, "mistake": mistake, "notice": notice })))
+            }
+            Request::SettingsFile => {
+                let file = config::create(&self.dir).map_err(|err| format!("the settings file: {err}"))?;
+                Ok(Some(json!({ "path": file })))
+            }
             // Taken by `answer_later` before this is reached.
             Request::Branches { .. }
             | Request::WorktreeCreate { .. }
             | Request::WorktreeRemove { .. }
             | Request::Project { .. }
             | Request::TrustProject { .. }
-            | Request::RunCommand { .. } => Ok(None),
+            | Request::RunCommand { .. }
+            | Request::FindPaths { .. } => Ok(None),
         }
+    }
+
+    /// Reads the settings again. With a mistake in them the last good ones stay, and the mistake
+    /// is returned.
+    fn read_settings(&mut self) -> Option<String> {
+        let (config, mistake) = config::load(&self.dir);
+        if mistake.is_none() {
+            self.config = config;
+        }
+        mistake
     }
 
     fn attention(&mut self, pane: Id) -> Result<&mut Attention, String> {
@@ -529,13 +596,16 @@ impl Daemon {
     /// Starts the process for a pane that is in the model. A failure is written into the pane.
     fn start(&mut self, pane: Id, ring: Ring) {
         let Some((workspace, _)) = self.model.locate(pane) else { return };
-        let folder = self.model.workspaces.iter().find(|w| w.id == workspace).map(|w| w.folder.clone());
-        let folder = folder.unwrap_or_default();
+        self.read_settings();
+        let at = self.model.workspaces.iter().find(|w| w.id == workspace);
+        let folder = at.map(|w| w.folder.clone()).unwrap_or_default();
+        let repo = at.and_then(|w| self.model.repos.iter().find(|r| r.id == w.repo));
+        let root = repo.map(|r| r.root.clone()).unwrap_or_default();
         let Some(spec) = self.model.panes.get_mut(&pane) else { return };
         spec.dormant = false;
-        let config = config::load(&self.dir).0;
-        let (argv, cwd) = command_and_folder(&spec.command, &config.shell, &spec.cwd, &folder);
-        let launch = if config.shell_integration {
+        let wanted = spec.cwd.clone();
+        let (argv, cwd) = command_and_folder(&spec.command, &self.config.shell, &[&wanted, &folder, &root]);
+        let launch = if self.config.shell_integration {
             shellint::integrate(argv.clone(), &self.dir.join(SHELL_FILES), |name| std::env::var(name).ok())
         } else {
             Launch { argv: argv.clone(), env: vec![] }
@@ -545,7 +615,16 @@ impl Daemon {
             ("MUXBOARD_PANE", pane.to_string()),
             ("MUXBOARD_WORKSPACE", workspace.to_string()),
             ("COLORTERM", "truecolor".to_string()),
+            // Also hides the terminal that muxboard itself may have been started from.
+            ("TERM_PROGRAM", "muxboard".to_string()),
+            ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION").to_string()),
         ];
+        // An app started from the Finder has no language set, and without one shells and editors
+        // on a Mac do not use UTF-8.
+        let has_language = ["LC_ALL", "LC_CTYPE", "LANG"].iter().any(|name| std::env::var_os(name).is_some());
+        if cfg!(target_os = "macos") && !has_language {
+            env.push(("LANG", "en_US.UTF-8".to_string()));
+        }
         // So that `muxboard` works in the pane and talks to this daemon.
         env.push(("MUXBOARD_DATA_DIR", self.dir.to_string_lossy().into_owned()));
         if let Some(path) = path_with_own_folder() {
@@ -571,6 +650,8 @@ impl Daemon {
         spec.running = None;
         let rt = PaneRt {
             ring,
+            held: vec![],
+            passed_on: Instant::now(),
             pty,
             scanner: Scanner::default(),
             attention: Attention::default(),
@@ -584,6 +665,9 @@ impl Daemon {
         self.look_at(pane);
         if let Some(text) = failure {
             self.output(pane, text.into_bytes());
+        } else if shellint::wsl_folder(&wanted).is_none() && !Path::new(&wanted).is_dir() {
+            let note = format!("muxboard: {wanted} does not exist any more. This terminal starts in {}.\r\n", cwd.display());
+            self.output(pane, note.into_bytes());
         }
     }
 
@@ -596,9 +680,7 @@ impl Daemon {
             self.heard(pane, signals);
         }
         let Some(rt) = self.panes.get(&pane) else { return };
-        let watchers: Vec<u64> =
-            self.clients.iter().filter(|(_, c)| c.attached.contains(&pane)).map(|(id, _)| *id).collect();
-        if watchers.is_empty() {
+        if !self.clients.values().any(|c| c.attached.contains_key(&pane)) {
             // ConPTY asks for the cursor position when a pane starts and waits for the answer.
             // With no app attached there is no terminal to give it, so answer here.
             if let Some(pty) = rt.pty.as_ref().filter(|_| contains(&data, b"\x1b[6n")) {
@@ -606,8 +688,43 @@ impl Daemon {
             }
             return;
         }
+        let Some(rt) = self.panes.get_mut(&pane) else { return };
+        rt.held.extend(data);
+        if rt.held.len() >= MAX_GATHER || rt.passed_on.elapsed() >= GATHER {
+            self.pass_on(pane);
+        }
+    }
+
+    /// Sends a pane's gathered output to every client that is attached to it and keeps up.
+    fn pass_on(&mut self, pane: Id) {
+        let Some(rt) = self.panes.get_mut(&pane).filter(|rt| !rt.held.is_empty()) else { return };
+        let data = std::mem::take(&mut rt.held);
+        rt.passed_on = Instant::now();
+        let mut watchers = vec![];
+        for (client, state) in &mut self.clients {
+            let Some(flow) = state.attached.get_mut(&pane) else { continue };
+            flow.missed |= flow.bytes > MAX_BEHIND;
+            if !flow.missed {
+                flow.bytes += data.len();
+                watchers.push(*client);
+            }
+        }
         for client in watchers {
             self.send(client, Frame::Output { pane, data: data.clone() });
+        }
+    }
+
+    /// Takes in how much of a pane's output a client has dealt with. One that had to miss some
+    /// gets it all as a replay, once there is little left of what it had been sent before.
+    fn caught_up(&mut self, client: u64, pane: Id, bytes: usize) {
+        self.pass_on(pane);
+        let flow = self.clients.get_mut(&client).and_then(|c| c.attached.get_mut(&pane));
+        let (Some(flow), Some(rt)) = (flow, self.panes.get(&pane)) else { return };
+        flow.bytes = flow.bytes.saturating_sub(bytes);
+        if flow.missed && flow.bytes < MAX_BEHIND / 4 {
+            flow.missed = false;
+            let data = rt.ring.snapshot();
+            self.send(client, Frame::Replay { pane, data });
         }
     }
 
@@ -626,7 +743,11 @@ impl Daemon {
                 Signal::Bell => rt.attention.in_band("", focused, now()),
                 // Shells report their folder at every prompt.
                 Signal::Cwd(folder) => {
-                    model.cwd = folder;
+                    // Anything can print this. A folder on another computer than the pane's own
+                    // is not believed: see `paths::host`.
+                    if paths::host(&folder).is_none_or(|host| paths::host(&model.cwd) == Some(host)) {
+                        model.cwd = folder;
+                    }
                     prompted = true;
                     rt.at_prompt = !rt.in_command;
                 }
@@ -710,17 +831,17 @@ mod tests {
     fn a_pane_starts_in_its_own_folder_when_that_exists() {
         let own = temp_dir("own");
         let workspace = temp_dir("own-ws");
-        assert_eq!(start_dir(&own.to_string_lossy(), &workspace.to_string_lossy()), own);
+        assert_eq!(start_dir(&[&own.to_string_lossy(), &workspace.to_string_lossy()]), own);
     }
 
     #[test]
     fn a_missing_folder_falls_back_to_the_workspace_folder() {
         let workspace = temp_dir("fallback-ws");
-        assert_eq!(start_dir("/no/such/folder/muxboard", &workspace.to_string_lossy()), workspace);
+        assert_eq!(start_dir(&["/no/such/folder/muxboard", &workspace.to_string_lossy()]), workspace);
     }
 
     #[test]
     fn with_both_missing_a_pane_starts_in_the_home_folder() {
-        assert_eq!(start_dir("/no/such/folder/a", "/no/such/folder/b"), home_dir());
+        assert_eq!(start_dir(&["/no/such/folder/a", "/no/such/folder/b"]), home_dir());
     }
 }

@@ -171,7 +171,8 @@ fn osc_9(rest: &str) -> Option<Signal> {
     (first == "9" && !folder.is_empty()).then(|| Signal::Cwd(folder.to_string()))
 }
 
-fn folder_from_url(url: &str) -> Option<String> {
+/// The path in a `file://` address, whichever computer it names.
+pub fn folder_from_url(url: &str) -> Option<String> {
     let after_scheme = url.strip_prefix("file://")?;
     let slash = after_scheme.find('/')?;
     let (host, path) = (&after_scheme[..slash], percent_decode(&after_scheme[slash..]));

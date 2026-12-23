@@ -50,6 +50,18 @@ pub fn same_path(a: &str, b: &str) -> bool {
     plain(a) == plain(b)
 }
 
+/// The other computer a path is on, such as `nas` in `\\nas\files`. None for a local path and for
+/// folders inside WSL.
+///
+/// Text in a terminal can name any path, and on Windows merely looking at one on another
+/// computer signs in to it. So such a path is only used where the user chose that computer.
+pub fn host(path: &str) -> Option<String> {
+    let slash = |c: char| c == '/' || c == '\\';
+    let rest = path.strip_prefix(slash)?.strip_prefix(slash)?;
+    let host = rest.split(slash).next()?.to_lowercase();
+    (!["wsl.localhost", "wsl$"].contains(&host.as_str())).then_some(host)
+}
+
 /// FNV-1a, 64 bit. Written out because the standard hasher is not stable between Rust versions,
 /// and the app and the daemon must agree on the pipe name.
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -104,6 +116,18 @@ mod tests {
         assert!(same_path("/", "/"));
         assert_eq!(same_path(r"C:\Code\App", "c:/code/app/"), cfg!(windows));
         assert_eq!(same_path("/code/app", "/code/APP"), cfg!(windows));
+    }
+
+    #[test]
+    fn paths_on_other_computers_are_told_apart() {
+        assert_eq!(host(r"\\NAS\files\x").as_deref(), Some("nas"));
+        assert_eq!(host("//evil.example/share").as_deref(), Some("evil.example"));
+        assert_eq!(host(r"\/evil\share").as_deref(), Some("evil"));
+        assert_eq!(host(r"\\?\UNC\evil\share").as_deref(), Some("?"));
+        assert_eq!(host(r"\\.\pipe\x").as_deref(), Some("."));
+        for local in [r"C:\code", "/home/x", "src/a.rs", "", r"\code", r"\\wsl.localhost\Ubuntu\home", r"\\wsl$\Ubuntu"] {
+            assert_eq!(host(local), None, "{local}");
+        }
     }
 
     #[test]

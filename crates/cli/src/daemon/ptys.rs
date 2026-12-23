@@ -3,7 +3,7 @@
 use super::Msg;
 use muxboard_core::model::Id;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,11 +24,13 @@ const LINE_SCAN: usize = 4096;
 pub struct Ring {
     buf: VecDeque<u8>,
     cap: usize,
+    /// The modes that the dropped part left on or off.
+    modes: Modes,
 }
 
 impl Ring {
     pub fn new(cap: usize) -> Ring {
-        Ring { buf: VecDeque::new(), cap }
+        Ring { buf: VecDeque::new(), cap, modes: Modes::default() }
     }
 
     pub fn push(&mut self, data: &[u8]) {
@@ -41,16 +43,53 @@ impl Ring {
         // still start mid-sequence on a very long line; a headless terminal in the daemon would
         // fix that properly.
         let cut_inside_a_line = self.buf[excess - 1] != b'\n';
-        self.buf.drain(..excess);
+        self.modes.follow(self.buf.drain(..excess));
         if cut_inside_a_line {
             if let Some(end) = self.buf.iter().take(LINE_SCAN).position(|byte| *byte == b'\n') {
-                self.buf.drain(..=end);
+                self.modes.follow(self.buf.drain(..=end));
             }
         }
     }
 
     pub fn snapshot(&self) -> Vec<u8> {
-        self.buf.iter().copied().collect()
+        let mut all = self.modes.as_left();
+        all.extend(&self.buf);
+        all
+    }
+}
+
+/// Follows the private modes (ESC [ ? 2004 h, or l to end it) that a stream sets. Programs set
+/// most of them once, when they start: without them a replay would, for example, lose that a
+/// program can tell pasted text from typed text.
+#[derive(Default)]
+struct Modes {
+    set: BTreeMap<u16, bool>,
+    /// The start of a sequence whose end has not come yet.
+    partial: Vec<u8>,
+}
+
+impl Modes {
+    fn follow(&mut self, dropped: impl Iterator<Item = u8>) {
+        for byte in dropped {
+            match (self.partial.len(), byte) {
+                (_, 0x1b) => self.partial = vec![byte],
+                (1, b'[') | (2, b'?') | (3..=40, b'0'..=b'9' | b';') => self.partial.push(byte),
+                (4.., b'h' | b'l') => {
+                    let numbers = String::from_utf8_lossy(&self.partial[3..]).into_owned();
+                    self.set.extend(numbers.split(';').filter_map(|n| Some((n.parse().ok()?, byte == b'h'))));
+                    self.partial.clear();
+                }
+                (1, b'c') => *self = Modes::default(), // A full reset.
+                (0, _) => {}
+                _ => self.partial.clear(),
+            }
+        }
+    }
+
+    /// What brings a fresh terminal to where the dropped part left it.
+    fn as_left(&self) -> Vec<u8> {
+        let set = self.set.iter().map(|(mode, on)| format!("\x1b[?{mode}{}", if *on { 'h' } else { 'l' }));
+        [set.collect::<String>().as_bytes(), &self.partial].concat()
     }
 }
 
@@ -87,6 +126,8 @@ impl Pty {
         let mut child =
             pair.slave.spawn_command(builder).map_err(|err| format!("could not start {}: {err}", argv[0]))?;
         drop(pair.slave);
+        #[cfg(windows)]
+        super::job::hold_children();
         let killer = child.clone_killer();
         let mut reader = pair.master.try_clone_reader().map_err(|err| err.to_string())?;
         let mut writer = pair.master.take_writer().map_err(|err| err.to_string())?;
@@ -207,6 +248,20 @@ mod tests {
     #[test]
     fn a_cut_at_a_line_end_keeps_the_next_line_whole() {
         assert_eq!(ring(7, &["aaaa\nbbbb\ncc"]), "bbbb\ncc");
+    }
+
+    #[test]
+    fn modes_that_were_set_in_the_dropped_part_stay_set() {
+        // A program such as Claude Code sets these once, when it starts.
+        assert_eq!(ring(6, &["\x1b[?2004h\x1b[?25l\n", "abcdef"]), "\x1b[?25l\x1b[?2004habcdef");
+        assert_eq!(ring(6, &["\x1b[?1049;1000h", "\x1b[?1000l\n", "abcdef"]), "\x1b[?1000l\x1b[?1049habcdef");
+        assert_eq!(ring(6, &["\x1b[?2004h\x1bc\n", "abcdef"]), "abcdef", "a full reset ends them");
+        assert_eq!(ring(100, &["\x1b[?2004h", "abc"]), "\x1b[?2004habc", "nothing was dropped");
+    }
+
+    #[test]
+    fn a_mode_that_is_cut_in_the_middle_is_put_back_together() {
+        assert_eq!(ring(7, &["xx\x1b[?20", "04habcd"]), "\x1b[?2004habcd");
     }
 
     #[test]

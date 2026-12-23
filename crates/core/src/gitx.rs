@@ -231,7 +231,7 @@ pub fn plain(path: &Path) -> PathBuf {
 }
 
 /// A path that git wrote, as this system writes it. Git inside WSL writes Linux paths.
-fn native(path: &str, beside: &str) -> PathBuf {
+pub fn native(path: &str, beside: &str) -> PathBuf {
     if !cfg!(windows) {
         return PathBuf::from(path);
     }
