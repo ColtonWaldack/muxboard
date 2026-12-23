@@ -1,6 +1,6 @@
 // What the sidebar and headers say about the model. Pure functions, no DOM.
 
-import type { Id, Model, Pane, Repo, Tree, Workspace } from "./model.ts";
+import type { Folder, Id, Model, Pane, Tab, Tree, Workspace } from "./model.ts";
 
 export type Row = {
   name: string;
@@ -11,23 +11,34 @@ export type Row = {
   chips: string[];
 };
 
-export type Group = { repo: Repo; workspaces: Workspace[] };
+/** A tab and the checkout it belongs to. */
+export type Place = { tab: Tab; workspace: Workspace };
+
+/** Part of the sidebar: a folder with its tabs, or without one the tabs outside all folders. */
+export type Section = { folder: Folder | null; tabs: Place[] };
 
 export function leaves(tree: Tree): Id[] {
   return tree.type === "leaf" ? [tree.pane] : [...leaves(tree.a), ...leaves(tree.b)];
 }
 
-export function panesOf(model: Model, workspace: Workspace): Pane[] {
-  const ids = new Set(workspace.tabs.flatMap((tab) => leaves(tab.layout)));
-  return model.panes.filter((pane) => ids.has(pane.id));
+/** The panes of some tabs, in reading order. */
+export function panesOf(model: Model, tabs: Tab[]): Pane[] {
+  const known = new Map(model.panes.map((pane) => [pane.id, pane]));
+  return tabs.flatMap((tab) => leaves(tab.layout)).flatMap((id) => known.get(id) ?? []);
 }
 
 export function baseName(path: string): string {
   return path.split(/[\\/]+/).filter(Boolean).pop() ?? path;
 }
 
-export function workspaceName(workspace: Workspace): string {
-  return workspace.branch ?? baseName(workspace.folder);
+/** The branch or folder a tab is in. */
+export const whereOf = (workspace: Workspace): string => workspace.branch ?? baseName(workspace.folder);
+
+/** What a tab is called: its own name, else its agent's session, else where it is. As `title` in model.rs. */
+export function tabTitle(model: Model, { tab, workspace }: Place): string {
+  const panes = panesOf(model, [tab]);
+  const session = panes.find((pane) => pane.title)?.title ?? panes.find((pane) => pane.prompt)?.prompt;
+  return tab.name || session || whereOf(workspace);
 }
 
 export const isRunning = (pane: Pane): boolean => !pane.dormant && pane.exit_code === null;
@@ -38,6 +49,9 @@ export function programName(pane: Pane): string {
   const program = pane.command[0];
   return program ? baseName(program).replace(/\.exe$/i, "") : "shell";
 }
+
+/** Whether an agent runs in the pane. */
+export const isAgent = (pane: Pane): boolean => /^(claude|codex)$/i.test(commandName(pane.running ?? ""));
 
 /** The program in a command line: its last command, without arguments, folder or `.exe`. */
 export function commandName(line: string): string {
@@ -73,23 +87,26 @@ export function needText(pane: Needing): string {
   return pane.text || (pane.kind === "permission" ? "Needs your permission" : "Waiting for you");
 }
 
-export function rowOf(model: Model, workspace: Workspace, now: number): Row {
-  const panes = panesOf(model, workspace);
-  const name = workspaceName(workspace);
-  const chips = Object.keys(workspace.statuses).sort().map((key) => workspace.statuses[key]);
+export function rowOf(model: Model, place: Place, now: number): Row {
+  const { tab, workspace } = place;
+  const panes = panesOf(model, [tab]);
+  const name = tabTitle(model, place);
+  const chips = Object.keys(tab.statuses).sort().map((key) => tab.statuses[key]);
+  // Where it is, unless that is already its title.
+  const and = (text: string): string => (whereOf(workspace) === name ? text : `${text} · ${whereOf(workspace)}`);
 
   const needing = oldest(panes.filter((pane): pane is Needing => pane.state === "needs"));
   if (needing) return { name, state: "needs", text: needText(needing), wait: waitText(now - needing.since), chips };
 
   const working = oldest(panes.filter((pane): pane is Working => pane.state === "working"));
   if (working) {
-    return { name, state: "working", text: `${commandName(programName(working))} · working ${waitText(now - working.since)}`, wait: "", chips };
+    return { name, state: "working", text: and(`${commandName(programName(working))} · working ${waitText(now - working.since)}`), wait: "", chips };
   }
 
-  const tab = workspace.tabs.find((t) => t.id === workspace.active_tab);
-  const front = panes.find((pane) => pane.id === tab?.focused_pane) ?? panes[0];
-  const text = !front ? "" : front.dormant ? "Not started" : front.exit_code === null ? programName(front) : `exited (${front.exit_code})`;
-  return { name, state: "idle", text, wait: "", chips };
+  const front = panes.find((pane) => pane.id === tab.focused_pane) ?? panes[0];
+  const program = !front ? "" : isAgent(front) ? commandName(front.running!) : programName(front);
+  const text = !front ? "" : front.dormant ? "Not started" : front.exit_code === null ? program : `exited (${front.exit_code})`;
+  return { name, state: "idle", text: and(text), wait: "", chips };
 }
 
 /** The pane that has needed you longest, other than the one already in front. */
@@ -99,59 +116,50 @@ export function longestWaiting(model: Model, inFront: Id | null): Id | null {
 }
 
 export function needCount(model: Model): number {
-  return model.workspaces.filter((w) => panesOf(model, w).some((pane) => pane.state === "needs")).length;
+  return allTabs(model).filter(({ tab }) => panesOf(model, [tab]).some((pane) => pane.state === "needs")).length;
 }
 
-/** Sidebar groups, one per repo, in the order their first workspace appears. */
-export function groups(model: Model): Group[] {
-  const byRepo = new Map<Id, Workspace[]>();
-  for (const workspace of model.workspaces) {
-    const list = byRepo.get(workspace.repo);
-    if (list) list.push(workspace);
-    else byRepo.set(workspace.repo, [workspace]);
-  }
-  return [...byRepo].flatMap(([id, workspaces]) => {
-    const repo = model.repos.find((r) => r.id === id);
-    return repo ? [{ repo, workspaces }] : [];
-  });
+const allTabs = (model: Model): Place[] => model.workspaces.flatMap((workspace) => workspace.tabs.map((tab) => ({ tab, workspace })));
+
+export const placeOf = (model: Model, tab: Id | null): Place | null => allTabs(model).find((place) => place.tab.id === tab) ?? null;
+
+/** The tab that a pane is in. */
+export const tabWith = (model: Model, pane: Id): Place | null =>
+  allTabs(model).find(({ tab }) => leaves(tab.layout).includes(pane)) ?? null;
+
+/** The sidebar from top to bottom. */
+export function sections(model: Model): Section[] {
+  const places = new Map(allTabs(model).map((place) => [place.tab.id, place]));
+  const list = (ids: Id[]) => ids.flatMap((id) => places.get(id) ?? []);
+  return [{ folder: null, tabs: list(model.loose) }, ...model.folders.map((folder) => ({ folder, tabs: list(folder.tabs) }))];
 }
 
-/** The workspace to select after a change: the same one, or if it is gone the one listed closest to it. */
+/** All tabs in the order of the sidebar. */
+export const order = (model: Model): Place[] => sections(model).flatMap((section) => section.tabs);
+
+/** The tab to show after a change: the same one, or if it is gone the one listed closest to it. */
 export function nearest(before: Model, after: Model, selected: Id): Id {
-  const left = new Set(after.workspaces.map((w) => w.id));
-  const order = groups(before).flatMap((group) => group.workspaces.map((w) => w.id));
-  const at = order.indexOf(selected);
+  const left = new Set(order(after).map(({ tab }) => tab.id));
+  const ids = order(before).map(({ tab }) => tab.id);
+  const at = ids.indexOf(selected);
   if (at < 0 || left.has(selected)) return selected;
-  return order.slice(at).find((id) => left.has(id)) ?? order.slice(0, at).reverse().find((id) => left.has(id)) ?? selected;
+  return ids.slice(at).find((id) => left.has(id)) ?? ids.slice(0, at).reverse().find((id) => left.has(id)) ?? selected;
 }
 
-/** The `move_workspace` requests that turn one order into another. */
-export function moves(current: Id[], want: Id[]): { workspace: Id; index: number }[] {
-  const order = [...current];
-  const list: { workspace: Id; index: number }[] = [];
-  // Moving one item far down looks like moving everything after it up. Take whichever is shorter.
-  const lifted = want.find((id) => {
-    const rest = order.filter((other) => other !== id);
-    return want.filter((other) => other !== id).every((other, i) => other === rest[i]);
-  });
-  if (lifted !== undefined) {
-    return order.indexOf(lifted) === want.indexOf(lifted) ? [] : [{ workspace: lifted, index: want.indexOf(lifted) }];
+/** Moves a tab in the local model, exactly as the daemon will. `index` counts without the tab itself. */
+export function moveTab(model: Model, tab: Id, folder: Id | null, index: number): void {
+  for (const tabs of [model.loose, ...model.folders.map((f) => f.tabs)]) {
+    if (tabs.includes(tab)) tabs.splice(tabs.indexOf(tab), 1);
   }
-  want.forEach((id, index) => {
-    if (order[index] === id) return;
-    order.splice(order.indexOf(id), 1);
-    order.splice(index, 0, id);
-    list.push({ workspace: id, index });
-  });
-  return list;
+  (model.folders.find((f) => f.id === folder)?.tabs ?? model.loose).splice(index, 0, tab);
+  model.folders = model.folders.filter((f) => f.own || f.tabs.length > 0);
 }
 
-/** The order after `item` is dropped at gap `at`, counting gaps from 0 before the first item. */
-export function dropAt<T>(items: T[], item: T, at: number): T[] {
-  const rest = items.filter((other) => other !== item);
-  rest.splice(at > items.indexOf(item) ? at - 1 : at, 0, item);
-  return rest;
-}
+/** A place where a dragged thing can be dropped: before the `index`th of a folder's tabs. */
+export type Slot = { y: number; folder: Id | null; index: number };
+
+export const closest = (slots: Slot[], y: number): Slot | undefined =>
+  slots.reduce<Slot | undefined>((best, slot) => (!best || Math.abs(slot.y - y) < Math.abs(best.y - y) ? slot : best), undefined);
 
 /** Applies a focus change to the local model, exactly as the daemon will. */
 export function focusIn(model: Model, pane: Id): void {
@@ -163,7 +171,7 @@ export function focusIn(model: Model, pane: Id): void {
   }
 }
 
-/** A folder with the home folder written as `~`. */
+/** A path with the home folder written as `~`. */
 export function displayPath(path: string, home: string): string {
   const wsl = /^\\\\wsl\.localhost\\([^\\]+)(.*)$/.exec(path);
   if (wsl) return `${wsl[1]}:${wsl[2].replaceAll("\\", "/") || "/"}`;
@@ -181,14 +189,13 @@ const FRESH_MS = 5_000;
 
 /** Desktop notifications for panes that have just come to need you. Remembers them in `told`. */
 export function announcements(model: Model, told: Set<string>, now: number): { title: string; body: string }[] {
-  return model.workspaces.flatMap((workspace) =>
-    panesOf(model, workspace).flatMap((pane) => {
+  return sections(model).flatMap(({ folder, tabs }) => tabs.flatMap((place) =>
+    panesOf(model, [place.tab]).flatMap((pane) => {
       if (pane.state !== "needs" || now - pane.since > FRESH_MS) return [];
       const key = `${pane.id}:${pane.since}`;
       if (told.has(key)) return [];
       told.add(key);
-      const repo = model.repos.find((r) => r.id === workspace.repo)?.name;
-      const title = workspace.branch && repo ? `${repo} / ${workspace.branch}` : workspaceName(workspace);
-      return [{ title, body: needText(pane) }];
-    }));
+      const title = tabTitle(model, place);
+      return [{ title: folder ? `${folder.name} / ${title}` : title, body: needText(pane) }];
+    })));
 }

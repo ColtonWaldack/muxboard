@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sleep, until } from "./browser.mjs";
-import { check, front, gate, model, page, paneCount, prompt, root, runs, shows, tab } from "./live.mjs";
+import { check, front, gate, model, page, paneCount, prompt, root, runs, shows, sidebar, tab } from "./live.mjs";
 
 const app = join(realpathSync.native(root), "app");
 mkdirSync(join(app, "src"), { recursive: true });
@@ -39,11 +39,11 @@ const branchField = "document.querySelector('dialog[open] input:not([type=radio]
 
 await gate(async () => {
   let shell;
-  await check("opening a repo shows its branch, under the repo's name", async () => {
+  await check("opening a repo makes a folder named after it, with one tab named after its branch", async () => {
     await page.eval(`window.prompt = () => ${JSON.stringify(app)}, 0`);
     await page.press("ctrl+shift+o");
     await page.until("document.querySelector('.ws.on .name').textContent === 'main'", "the row named after its branch");
-    await page.until("document.querySelector('.ws.on').closest('.group').querySelector('.repo span').textContent === 'app'", "the repo's name");
+    await page.until("document.querySelector('.ws.on').closest('.group').querySelector('.folder .name')?.textContent === 'app'", "a folder named after the repo");
     shell = await front();
     await shows(shell, prompt, 30_000);
   });
@@ -83,11 +83,15 @@ await gate(async () => {
     await page.until("!document.querySelector('dialog')", "no dialog");
   });
 
+  const fromFolder = async () => {
+    await page.hover(await page.middle(".folder"));
+    await page.click('.folder [data-tool="branch"]');
+    await page.until(`document.activeElement === ${branchField} && !document.querySelector('dialog select').disabled`, "the dialog");
+  };
   let worktree;
   const folder = join(root, "app.worktrees", "feat-ocr");
   await check("a worktree is created from the dialog and opens with a shell", async () => {
-    await page.click(".group:nth-child(2) .repo button");
-    await page.until(`document.activeElement === ${branchField} && !document.querySelector('dialog select').disabled`, "the dialog");
+    await fromFolder();
     await page.type("feat/ocr");
     await page.press("enter");
     await page.until("document.querySelector('.ws.on .name').textContent === 'feat/ocr' && !document.querySelector('dialog')", "the new row, selected");
@@ -150,14 +154,13 @@ await gate(async () => {
     await choose("Approve");
     await page.until("document.querySelector('.ws.on .name').textContent === 'second' && !document.querySelector('dialog')", "the new row");
     await until(() => git("tag").includes("set-up-2"), "the setup to run", 30_000);
-    await page.eval(`void muxboard.closeWorkspace()`);
-    await choose("Close workspace");
+    await page.eval(`void muxboard.closeTab()`);
+    await choose("Close tab");
     await page.until(`!${names}.includes("second")`, "the row to go");
     if (!existsSync(join(root, "app.worktrees", "second"))) throw new Error("closing it deleted the folder");
   });
 
   await check("a worktree with changes is removed only after a second question", async () => {
-    await page.eval(`document.querySelector('.ws .name').textContent, 0`);
     await page.press("ctrl+alt+3");
     await page.until("document.querySelector('.ws.on .name').textContent === 'feat/ocr'", "the worktree in front");
     await palette("remove worktree");
@@ -170,7 +173,8 @@ await gate(async () => {
     await page.until("!document.querySelector('dialog')", "no dialog");
     await sleep(300);
     if (!existsSync(join(folder, ".muxboard.json"))) throw new Error("it was removed anyway");
-    await page.click(".ws.on .close");
+    await page.clickAt(await page.middle(".ws.on"), { button: "right" });
+    await page.until("document.querySelector('.menu[open]')", "the menu");
     await choose("Remove worktree");
     await choose("Remove worktree");
     await choose("Remove anyway");
@@ -180,15 +184,20 @@ await gate(async () => {
     if (!git("branch").includes("feat/ocr")) throw new Error("the branch is gone");
   });
 
-  await check("opening the repo again lists the worktree that was closed, without starting it", async () => {
+  await check("opening the repo opens none of its worktrees, but offers them", async () => {
+    for (let n = 1; n <= 30; n++) git("worktree", "add", "-q", "-b", `agent-${n}`, join(root, "agents", String(n)));
     await page.press("ctrl+shift+o");
-    await page.until(`${names}.includes("second")`, "the closed worktree");
-    const text = "[...document.querySelectorAll('.ws')].find((w) => w.querySelector('.name').textContent === 'second').querySelector('.l2').textContent";
-    await page.until(`${text} === "Not started"`, "that it has not started");
-    await page.press("ctrl+alt+3");
-    await paneCount(1);
-    await page.until("document.querySelector('.ws.on .name').textContent === 'second'", "the worktree in front");
+    await sleep(800);
+    const names = await page.eval(sidebar);
+    if (!names.endsWith("| app: main")) throw new Error(`the sidebar reads ${names}`);
+    await palette("open worktree");
+    await listed("Open worktree");
+    await page.press("enter");
+    await page.until("document.querySelectorAll('.pi').length === 31", "all the worktrees");
+    await page.type("agent-17");
+    await listed("agent-17");
+    await page.press("enter");
+    await page.until(`${sidebar}.endsWith("| app: main, agent-17") && document.querySelector('.ws.on .name').textContent === "agent-17"`, "just that one");
     await shows(await front(), prompt, 30_000);
-    await page.until(`!${model}.panes.some((pane) => pane.dormant)`, "that it has started");
   });
 });

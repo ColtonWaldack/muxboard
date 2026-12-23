@@ -14,11 +14,11 @@ export type Item = {
 };
 
 /** `later` are items that take a moment to find out. They are added at the end. */
-export function openPalette(items: Item[], later?: Promise<Item[]>): void {
+export function openPalette(items: Item[], later?: Promise<Item[]>, label = "Search commands and tabs"): void {
   let shown = items;
   let at = 0;
   const input = h("input", {
-    class: "pin", placeholder: "Search commands and workspaces", "aria-label": "Search commands and workspaces",
+    class: "pin", placeholder: label, "aria-label": label,
     role: "combobox", "aria-expanded": "true", "aria-controls": "palette-list", autocomplete: "off", spellcheck: "false",
   });
   const list = h("div", { class: "pl", id: "palette-list", role: "listbox" });

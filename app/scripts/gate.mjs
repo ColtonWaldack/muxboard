@@ -2,9 +2,10 @@
 // browser. Build the daemon first (cargo build -p muxboard), then:  node scripts/gate.mjs
 
 import { existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { sleep, until } from "./browser.mjs";
-import { check, daemon, front, gate, model, page, paneCount, prompt, root, runs, shows, tab, tool, url, windows } from "./live.mjs";
+import { check, daemon, front, gate, model, page, paneCount, prompt, root, runs, shows, sidebar, tab, tool, url, windows } from "./live.mjs";
 
 const second = join(root, "second-folder");
 const third = join(root, "third-folder");
@@ -95,7 +96,7 @@ await gate(async () => {
     const texts = (await page.eval("window.notices")).map((n) => n.body);
     if (texts.filter((text) => text !== "in the window").join() !== "while away") throw new Error(`it announced ${JSON.stringify(texts)}`);
     await page.eval("delete document.hasFocus, dispatchEvent(new Event('focus')), 0");
-    tool(three, ["status", "set", "--workspace", String(await page.eval(`Number(${row}.dataset.ws)`)), "tests", "2 failing"]);
+    tool(three, ["status", "set", "tests", "2 failing"]);
     await page.until(`${row}.querySelector(".chip")?.textContent === "2 failing"`, "the chip");
     for (const pane of [two, three]) await page.click(`[data-pane="${pane}"] .host`);
     await page.click(`[data-pane="${one}"] .host`);
@@ -129,51 +130,114 @@ await gate(async () => {
     await runs(two, "still", "-here");
   });
 
-  await check("a second tab shows the strip, can be renamed, and switches by key", async () => {
-    if (await page.eval("!document.querySelector('.tabs').hidden")) throw new Error("the strip shows with one tab");
-    await page.press("ctrl+shift+t");
-    await page.until("!document.querySelector('.tabs').hidden && document.querySelectorAll('.tab').length === 2", "two tabs");
-    await paneCount(1);
-    await page.click(".tab.on .tab-name", 2);
+  const home = basename(homedir());
+  const rename = async (name) => {
     await page.until("document.activeElement.classList.contains('rename')", "the name field");
-    await page.type("servers");
+    await page.type(name);
     await page.press("enter");
-    await page.until(`${tab}.name === "servers"`, "the daemon to have the name");
+  };
+  const reads = (text) => page.until(`${sidebar} === ${JSON.stringify(text)}`, `the sidebar to read "${text}"`)
+    .catch(async (error) => { throw new Error(`${error.message}; it reads "${await page.eval(sidebar)}"`); });
+  const rowOf = (name) => page.eval(`(() => { const el = [...document.querySelectorAll('.ws, .folder')].find((r) => r.querySelector('.name').textContent === ${JSON.stringify(name)}); document.querySelector('[data-gate]')?.removeAttribute('data-gate'); el.dataset.gate = ''; })()`).then(() => "[data-gate]");
+  const menu = async (name, choice) => {
+    await page.clickAt(await page.middle(await rowOf(name)), { button: "right" });
+    await page.until("document.querySelector('.menu[open]')", "the menu");
+    const at = await page.eval(`(() => { const r = [...document.querySelectorAll('.menu button')].find((b) => b.textContent.startsWith(${JSON.stringify(choice)}))?.getBoundingClientRect(); return r && { x: r.x + 20, y: r.y + r.height / 2 }; })()`);
+    if (!at) throw new Error(`the menu of ${name} has no "${choice}"`);
+    await page.clickAt(at);
+  };
+
+  await check("a new tab gets its own row, a name of its own, and Ctrl+Tab goes there", async () => {
+    await page.press("ctrl+shift+t");
+    await reads(`${home}, ${home}`);
+    await paneCount(1);
+    await page.click(".ws.on .name", 2);
+    await rename("servers");
+    await reads(`${home}, servers`);
     await page.press("ctrl+tab");
     await paneCount(2);
     await page.until(`muxboard.front() === ${two}`, "focus back where it was");
     await shows(two, "still-here");
+    await menu("servers", "Name it after its session");
+    await reads(`${home}, ${home}`);
   });
 
-  await check("closing a tab hides the strip again", async () => {
-    await page.click(".tab:not(.on)");
+  await check("a tab with nothing running in it closes without a question", async () => {
+    await page.press("ctrl+tab");
     await paneCount(1);
-    await page.click(".tab.on button");
-    await page.until("document.querySelector('.tabs').hidden", "no strip");
+    await shows(await front(), prompt, 30_000);
+    await page.hover(await page.middle(".ws.on"));
+    await page.click(".ws.on .close");
+    await reads(home);
     await paneCount(2);
   });
 
-  await check("opening folders adds workspaces and selects them", async () => {
+  await check("opening projects adds one tab each and shows it", async () => {
     for (const dir of [second, third]) {
       await page.eval(`window.prompt = () => ${JSON.stringify(dir)}, 0`);
       await page.press("ctrl+shift+o");
       await page.until(`document.querySelector('.ws.on .name').textContent === ${JSON.stringify(basename(dir))}`, `${basename(dir)} selected`);
     }
-    await page.until("document.querySelectorAll('.ws').length === 3", "three rows");
+    await reads(`${home}, second-folder, third-folder`);
   });
 
-  await check("workspaces reorder by dragging and switch by number", async () => {
-    const [from, to] = [await page.middle(".group:nth-child(3)"), await page.middle(".group:nth-child(1)")];
-    await page.drag(from, { x: to.x, y: to.y - 20 });
-    const wanted = [basename(third), null, basename(second)];
-    await page.until(`${JSON.stringify(wanted)}.every((n, i) => n === null || ${model}.workspaces[i].folder.endsWith(n))`, "the new order");
-    await sleep(300);
-    const names = await page.eval("[...document.querySelectorAll('.ws .name')].map((n) => n.textContent)");
-    if (names[0] !== basename(third) || names[2] !== basename(second)) throw new Error(`rows are ${names}`);
-    await page.press("ctrl+alt+2");
-    await page.until(`muxboard.front() === ${two}`, "the first folder's pane");
-    await page.click(".group:nth-child(3) .ws");
-    await page.until(`document.querySelector('.ws.on .name').textContent === ${JSON.stringify(basename(second))}`, "a click to select");
+  await check("a new folder is named right away, and takes tabs that are dragged into it", async () => {
+    await page.click('[data-do="folder"]');
+    await rename("Reviews");
+    await reads(`${home}, second-folder, third-folder | Reviews: `);
+    await page.drag(await page.middle(await rowOf("second-folder")), await page.middle(await rowOf("Reviews")));
+    await reads(`${home}, third-folder | Reviews: second-folder`);
+    // Below the tab that is in there already.
+    const last = await page.middle(await rowOf("second-folder"));
+    await page.drag(await page.middle(await rowOf("third-folder")), { x: last.x, y: last.y + 16 });
+    await reads(`${home} | Reviews: second-folder, third-folder`);
+    // And within the folder.
+    const first = await page.middle(await rowOf("second-folder"));
+    await page.drag(await page.middle(await rowOf("third-folder")), { x: first.x, y: first.y - 16 });
+    await reads(`${home} | Reviews: third-folder, second-folder`);
+    await sleep(300); // The daemon's own snapshot must agree.
+    await reads(`${home} | Reviews: third-folder, second-folder`);
+  });
+
+  await check("folders are renamed, reordered, collapsed, and still call for you", async () => {
+    await menu(home, "Move to a new folder");
+    await rename("Base");
+    await reads(` | Base: ${home} | Reviews: third-folder, second-folder`);
+    await page.click(`${await rowOf("Reviews")} .name`, 2);
+    await rename("Code review");
+    await reads(` | Base: ${home} | Code review: third-folder, second-folder`);
+    const top = await page.middle(await rowOf("Base"));
+    await page.drag(await page.middle(await rowOf("Code review")), { x: top.x, y: top.y - 12 });
+    await reads(` | Code review: third-folder, second-folder | Base: ${home}`);
+    await page.click(`${await rowOf("Base")} .name`);
+    await reads(" | Code review: third-folder, second-folder | Base (1)");
+    await page.click(".ws");
+    tool(two, ["notify", "over here"]);
+    await page.until("document.querySelector('.folder.collapsed .dot')", "a dot on the collapsed folder");
+    await page.press("ctrl+shift+j");
+    await page.until(`muxboard.front() === ${two} && document.querySelector('.folder.collapsed.on')`, "the pane in front, and its folder marked");
+    await page.click(".folder.collapsed .name");
+    await reads(` | Code review: third-folder, second-folder | Base: ${home}`);
+  });
+
+  await check("a new tab in a folder stays there, and the number keys follow the sidebar", async () => {
+    await page.hover(await page.middle(await rowOf("Code review")));
+    await page.click('[data-gate] [data-tool="plus"]');
+    await reads(` | Code review: third-folder, second-folder, second-folder | Base: ${home}`);
+    await page.click(".ws.on .name", 2);
+    await rename("extra");
+    await page.press("ctrl+alt+4");
+    await page.until(`muxboard.front() === ${two}`, "the fourth tab");
+    await page.press("ctrl+alt+3");
+    await page.until("document.querySelector('.ws.on .name').textContent === 'extra'", "the third tab");
+    await shows(await front(), prompt, 30_000);
+    await menu("extra", "Close tab");
+    await reads(` | Code review: third-folder, second-folder | Base: ${home}`);
+  });
+
+  await check("deleting a folder keeps its tabs", async () => {
+    await menu("Base", "Delete folder, keep its tabs");
+    await reads(`${home} | Code review: third-folder, second-folder`);
   });
 
   await check("the sidebar hides and comes back", async () => {
@@ -184,6 +248,8 @@ await gate(async () => {
   });
 
   await check("an ended process says so, and Enter restarts it", async () => {
+    await page.press("ctrl+alt+3");
+    await page.until("document.querySelector('.ws.on .name').textContent === 'second-folder'", "the third tab");
     const pane = await front();
     await shows(pane, prompt, 30_000);
     await page.type("exit 3");
@@ -196,9 +262,10 @@ await gate(async () => {
   });
 
   await check("a page reload brings back the layout and the earlier output", async () => {
-    await page.press("ctrl+alt+2");
-    await page.until(`muxboard.front() === ${two}`, "the first folder's pane");
+    await page.press("ctrl+alt+1");
+    await page.until(`muxboard.front() === ${two}`, "the first tab's pane");
     await page.goto(url);
+    await reads(`${home} | Code review: third-folder, second-folder`);
     await paneCount(2);
     await shows(two, "gate-two");
     await shows(one, "after-click");
@@ -243,16 +310,21 @@ await gate(async () => {
     if (counts.webgl !== 5) throw new Error(`${counts.webgl} of ${counts.all} use WebGL, expected the 5 on screen`);
   });
 
-  await check("closing a workspace asks first", async () => {
-    await page.click(".group:nth-child(1) .ws .close");
+  await check("closing a folder's tabs asks first, and so does a tab that is busy", async () => {
+    await page.click(await rowOf("third-folder"));
+    await shows(await front(), prompt, 30_000);
+    await page.type(windows ? "Start-Sleep 60" : "sleep 60");
+    await page.press("enter");
+    await page.until(`${model}.panes.find((p) => p.id === muxboard.front()).running !== null`, "the command to run");
+    await page.click(".ws.on .close");
     await page.until("document.querySelector('dialog[open] h2')?.textContent.startsWith('Close third-folder')", "the question");
     await page.press("escape");
-    await page.until("!document.querySelector('dialog')", "no dialog");
-    if (await page.eval("document.querySelectorAll('.ws').length") !== 3) throw new Error("Escape closed it anyway");
-    await page.click(".group:nth-child(1) .ws .close");
-    await page.until("document.querySelector('dialog[open]')", "the question again");
+    await menu("Code review", "Close all tabs");
+    await page.until("document.querySelector('dialog[open] h2')?.textContent === 'Close all tabs in Code review?'", "the question");
     await page.press("enter");
-    await page.until("document.querySelectorAll('.ws').length === 2", "two rows");
+    await page.until(`${sidebar}.endsWith("| Code review: ")`, "an empty folder");
+    await menu("Code review", "Delete folder");
+    await page.until("!document.querySelector('.folder')", "no folder");
   });
 
   await check("closing the window can leave everything running", async () => {

@@ -20,11 +20,19 @@ export type Pane = PaneState & {
   branch: string | null;
   running: string | null;
   exit_code: number | null;
+  /** What the agent in it calls its session. */
+  title: string | null;
+  /** The start of the first prompt, for agents that do not name their sessions. */
+  prompt: string | null;
   /** Nothing has been started in it yet. Attaching to it does that. */
   dormant: boolean;
 };
 
-export type Tab = { id: Id; name: string; layout: Tree; focused_pane: Id };
+/** `name` is the one the user gave it, or empty. `statuses` are short texts that scripts show. */
+export type Tab = { id: Id; name: string; layout: Tree; focused_pane: Id; statuses: Record<string, string> };
+
+/** A folder in the sidebar. `root` is the repo it was made for, if it was. */
+export type Folder = { id: Id; name: string; root: string | null; own: boolean; collapsed: boolean; tabs: Id[] };
 
 export type Workspace = {
   id: Id;
@@ -34,10 +42,10 @@ export type Workspace = {
   is_worktree: boolean;
   tabs: Tab[];
   active_tab: Id;
-  statuses: Record<string, string>;
 };
 
 /** `git` is false for a plain folder. */
 export type Repo = { id: Id; root: string; name: string; git: boolean };
 
-export type Model = { repos: Repo[]; workspaces: Workspace[]; panes: Pane[]; next_id: Id };
+/** `loose` are the tabs outside any folder. The sidebar shows them first. */
+export type Model = { repos: Repo[]; workspaces: Workspace[]; panes: Pane[]; folders: Folder[]; loose: Id[]; next_id: Id };

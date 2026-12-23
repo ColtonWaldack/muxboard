@@ -31,6 +31,13 @@ try {
   await page.eval(`void dispatchEvent(new Event("mb-close-requested"))`);
   await shot("keep-running");
   await page.press("escape");
+  await page.clickAt(await page.middle('.ws.on'), { button: "right" });
+  await shot("tab-menu");
+  await page.press("escape");
+  await page.hover(await page.middle('.folder'));
+  await page.click('.folder [data-tool="dots"]');
+  await shot("folder-menu");
+  await page.press("escape");
   await page.press("ctrl+shift+f");
   await page.type("test");
   await shot("find");

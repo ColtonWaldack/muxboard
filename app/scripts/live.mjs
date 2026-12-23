@@ -43,7 +43,13 @@ export async function check(what, run) {
 
 // Expressions to use in the page.
 export const model = "muxboard.model()";
-export const tab = "(() => { const m = muxboard.model(); const w = m.workspaces.find((w) => String(w.id) === document.querySelector('.ws.on').dataset.ws); return w.tabs.find((t) => t.id === w.active_tab); })()";
+export const tab = "muxboard.model().workspaces.flatMap((w) => w.tabs).find((t) => String(t.id) === document.querySelector('.ws.on').dataset.tab)";
+/** The sidebar as text: loose tabs, then every folder with its tabs, or with how many it hides. */
+export const sidebar = `[...document.querySelectorAll('.group')].map((g) => {
+  const names = [...g.querySelectorAll('.ws .name')].map((n) => n.textContent).join(', ');
+  const folder = g.querySelector('.folder');
+  return folder ? folder.querySelector('.name').textContent + (folder.matches('.collapsed') ? ' (' + g.dataset.count + ')' : ': ' + names) : names;
+}).join(' | ')`;
 
 export const front = () => page.eval("muxboard.front()");
 export const shows = (pane, text, timeout) =>

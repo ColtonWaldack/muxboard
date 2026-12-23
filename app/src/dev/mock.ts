@@ -2,7 +2,7 @@
 // accepted and ignored, apart from attaching to a pane, which prints that pane's text.
 // Options in the page address: &platform=macos|windows, and &old for a background process of another version
 
-import type { Id, Model, Pane, PaneState, Tab, Tree, Workspace } from "../model.ts";
+import type { Folder, Id, Model, Pane, PaneState, Tab, Tree, Workspace } from "../model.ts";
 import { type Backend, DEFAULT_CONFIG, type Handlers } from "../wire.ts";
 import { browserWindow } from "./window.ts";
 
@@ -14,58 +14,71 @@ const now = Date.now();
 const panes: Pane[] = [];
 let nextId = 100;
 
-function pane(running: string, cwd: string, state: PaneState = { state: "idle" }): Id {
+function pane(running: string, cwd: string, state: PaneState = { state: "idle" }, title: string | null = null): Id {
   const id = nextId++;
-  panes.push({ id, command: ["zsh"], cwd, branch: null, running, exit_code: null, dormant: false, ...state } as Pane);
+  panes.push({ id, command: ["zsh"], cwd, branch: null, running, exit_code: null, title, prompt: null, dormant: false, ...state } as Pane);
   return id;
 }
 
-function tab(name: string, layout: Tree, focused_pane: Id): Tab {
-  return { id: nextId++, name, layout, focused_pane };
+function tab(name: string, layout: Tree, focused_pane: Id, statuses: Record<string, string> = {}): Tab {
+  return { id: nextId++, name, layout, focused_pane, statuses };
 }
 
 const leaf = (id: Id): Tree => ({ type: "leaf", pane: id });
 
-function workspace(repo: Id, branch: string, tabs: Tab[], statuses: Record<string, string> = {}): Workspace {
+function workspace(repo: Id, branch: string, tabs: Tab[]): Workspace {
   return {
     id: nextId++, repo, folder: `${HOME}/code/${branch}`, branch,
-    is_worktree: branch !== "main", tabs, active_tab: tabs[0].id, statuses,
+    is_worktree: branch !== "main", tabs, active_tab: tabs[0].id,
   };
 }
 
-function simple(repo: Id, branch: string, running: string, state?: PaneState): Workspace {
-  const id = pane(running, `${HOME}/code/${branch}`, state);
-  return workspace(repo, branch, [tab("1", leaf(id), id)]);
+/** A checkout with one tab. An agent's tab goes by its session's title. */
+function simple(repo: Id, branch: string, running: string, state?: PaneState, title?: string): Workspace {
+  const id = pane(running, `${HOME}/code/${branch}`, state, title);
+  return workspace(repo, branch, [tab("", leaf(id), id)]);
 }
 
-const main = simple(1, "main", "zsh");
-const agent = pane("claude", LEDGER);
+const agent = pane("claude", LEDGER, { state: "idle" }, "CSV import for bank statements");
 const tests = pane("cargo", LEDGER);
 const migration = pane("claude", `${LEDGER}/migrations`,
-  { state: "needs", kind: "permission", text: "Claude needs your permission to use Bash", since: now - 1.2 * MIN });
-const agents = tab("agents", {
+  { state: "needs", kind: "permission", text: "Allow Bash? sqlx migrate run", since: now - 1.2 * MIN }, "Import batches migration");
+const csv = tab("", {
   type: "split", dir: "right", ratio: 0.55, a: leaf(agent),
   b: { type: "split", dir: "down", ratio: 0.5, a: leaf(tests), b: leaf(migration) },
-}, agent);
+}, agent, { tests: "1 test failing" });
 const server = pane("npm run dev", LEDGER);
-const csv = workspace(1, "feat/csv-import", [agents, tab("servers", leaf(server), server)], { tests: "1 test failing" });
+const servers = tab("Dev server", leaf(server), server);
+
+const shell = simple(4, "sam", "zsh");
+Object.assign(shell, { branch: null, folder: HOME, is_worktree: false });
+const main = simple(1, "main", "zsh");
+const ledger = workspace(1, "feat/csv-import", [csv, servers]);
+const rounding = simple(1, "fix/rounding-errors", "claude", { state: "working", since: now - 14.5 * MIN }, "Rounding errors in VAT totals");
+const checkout = simple(2, "feat/checkout-redesign", "claude",
+  { state: "needs", kind: "done", text: "The new address form is ready to look at", since: now - 12.5 * MIN }, "Checkout address form");
+const review = simple(2, "review/pr-218", "claude", { state: "idle" }, "Review of the search rewrite");
+const vite = simple(2, "chore/upgrade-vite", "codex", { state: "working", since: now - 3.5 * MIN }, "Upgrade to Vite 8");
+const infra = simple(3, "main", "ssh");
+const ids = (...list: Workspace[]): Id[] => list.flatMap((w) => w.tabs.map((t) => t.id));
+const folder = (name: string, root: string | null, tabs: Id[], collapsed = false): Folder => ({ id: nextId++, name, root, own: root === null, collapsed, tabs });
 
 const model: Model = {
   repos: [
     { id: 1, root: `${HOME}/code/ledger-api`, name: "ledger-api", git: true },
     { id: 2, root: `${HOME}/code/storefront-web`, name: "storefront-web", git: true },
     { id: 3, root: `${HOME}/code/infra`, name: "infra", git: true },
+    { id: 4, root: HOME, name: "sam", git: false },
   ],
-  workspaces: [
-    main,
-    csv,
-    simple(1, "fix/rounding-errors", "claude", { state: "working", since: now - 14.5 * MIN }),
-    simple(2, "main", "npm run dev"),
-    simple(2, "feat/checkout-redesign", "claude",
-      { state: "needs", kind: "done", text: "Claude is waiting for your input", since: now - 12.5 * MIN }),
-    simple(2, "chore/upgrade-vite", "codex", { state: "working", since: now - 3.5 * MIN }),
-    simple(3, "main", "ssh"),
+  workspaces: [shell, main, ledger, rounding, checkout, review, vite, infra],
+  folders: [
+    folder("Release 2.4", null, [csv.id, ...ids(checkout)]),
+    folder("Reviews", null, ids(review)),
+    folder("ledger-api", `${HOME}/code/ledger-api`, [...ids(main), servers.id, ...ids(rounding)]),
+    folder("storefront-web", `${HOME}/code/storefront-web`, ids(vite)),
+    folder("infra", `${HOME}/code/infra`, ids(infra), true),
   ],
+  loose: ids(shell),
   panes,
   next_id: nextId,
 };
@@ -126,7 +139,8 @@ const answers: Record<string, unknown> = {
       worktree: { setup: "cp ../../ledger-api/.env . && cargo fetch", layout: [{ split: "right", run: "cargo watch -x test" }] },
     },
   },
-  worktree_create: { workspace: csv.id, setup_skipped: false },
+  worktree_create: { tab: csv.id, setup_skipped: false },
+  worktrees: [{ folder: `${HOME}/code/ledger-api.worktrees/old`, branch: "spike/old" }],
 };
 
 let handlers: Handlers | null = null;
@@ -149,4 +163,4 @@ export const backend: Backend = {
   tell() {},
   write() {},
 };
-if (!localStorage.getItem("selected")) localStorage.setItem("selected", String(csv.id));
+if (!localStorage.getItem("tab")) localStorage.setItem("tab", String(csv.id));

@@ -3,7 +3,7 @@
 import { h, icon } from "./dom.ts";
 import { clampRatio, layout, type Rect, type SplitRect } from "./layout.ts";
 import type { Dir, Id, Model, Pane, Tab } from "./model.ts";
-import { commandName, displayPath, programName, waitText } from "./status.ts";
+import { commandName, displayPath, isAgent, programName, waitText } from "./status.ts";
 import { TermView } from "./term.ts";
 
 export type PaneHooks = {
@@ -118,14 +118,15 @@ export class Panes {
     view.el.classList.toggle("focus", focused);
     view.el.classList.toggle("need", needs);
     view.dot.hidden = !needs;
-    view.program.textContent = programName(pane);
+    // With several agents side by side, only their titles tell them apart.
+    view.program.textContent = isAgent(pane) ? (pane.title ?? commandName(pane.running!)) : programName(pane);
     view.cwd.textContent = displayPath(pane.cwd, home);
     view.note.hidden = !needs;
     if (pane.state === "needs") {
       view.note.textContent = `${pane.kind === "permission" ? "Needs permission" : "Waiting for you"} · ${waitText(now - pane.since)}`;
     }
     view.term.exited = pane.exit_code !== null;
-    view.term.agent = /^(claude|codex)$/i.test(commandName(pane.running ?? ""));
+    view.term.agent = isAgent(pane);
     view.exit.hidden = pane.exit_code === null;
     view.exit.textContent = `${pane.exit_code === -1 ? "Did not start" : `Exited with code ${pane.exit_code}`}. Press Enter to restart.`;
   }

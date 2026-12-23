@@ -7,13 +7,15 @@ import { h } from "./dom.ts";
 import { quotePath } from "./links.ts";
 import { type ActionId, chordOf, keyLabel, resolve } from "./keymap.ts";
 import { neighbour, setRatio, type Side } from "./layout.ts";
-import type { Dir, Id, Model, Repo, Tab, Workspace } from "./model.ts";
+import { type Choice, openMenu } from "./menu.ts";
+import type { Dir, Folder, Id, Model, Repo, Tab, Workspace } from "./model.ts";
 import { type Item, openPalette } from "./palette.ts";
 import { Panes } from "./panes.ts";
 import { Sidebar } from "./sidebar.ts";
-import { announcements, focusIn, groups, isRunning, longestWaiting, moves, nearest, panesOf, workspaceName } from "./status.ts";
+import {
+  announcements, displayPath, focusIn, isRunning, longestWaiting, moveTab, nearest, order, panesOf, type Place, placeOf, tabTitle, tabWith, whereOf,
+} from "./status.ts";
 import "./styles.css";
-import { Tabs } from "./tabs.ts";
 import { setFontSize, setUp, type TermView } from "./term.ts";
 import { DEFAULT_CONFIG, type Handlers, type Request, type Settings } from "./wire.ts";
 import { askApproval, askNewWorktree, type ProjectFile } from "./worktrees.ts";
@@ -66,7 +68,8 @@ function setZoom(steps: number): void {
 }
 
 let model: Model | null = null;
-let selected: Id | null = Number(localStorage.getItem("selected")) || null;
+/** The tab on screen. */
+let selected: Id | null = Number(localStorage.getItem("tab")) || null;
 /** The pane the keyboard is in, as last told to the daemon. */
 let front: Id | null = null;
 
@@ -91,10 +94,10 @@ function send<T = unknown>(request: Request): Promise<T | undefined> {
 
 // ---------- what is on screen ----------
 
-function current(): { workspace: Workspace | null; tab: Tab | null } {
-  const workspace = model?.workspaces.find((w) => w.id === selected) ?? model?.workspaces[0] ?? null;
-  const tab = workspace?.tabs.find((t) => t.id === workspace.active_tab) ?? null;
-  return { workspace, tab };
+/** The tab on screen and its checkout. */
+function current(): { tab: Tab | null; workspace: Workspace | null } {
+  if (!model) return { tab: null, workspace: null };
+  return placeOf(model, selected) ?? order(model)[0] ?? { tab: null, workspace: null };
 }
 
 const panes = new Panes({
@@ -112,43 +115,53 @@ const panes = new Panes({
   },
 });
 
-const tabs = new Tabs({
-  select: (tab) => focusPane(tab.focused_pane),
-  add: () => run("new_tab"),
-  close: (tab) => void send({ type: "close_tab", tab }),
-  rename: (tab, name) => void send({ type: "rename_tab", tab, name }).then(() => front !== null && panes.focusTerm(front)),
-});
-
 const sidebar = new Sidebar({
   select,
-  close: (workspace) => void closeWorkspace(workspace),
-  reorder(want) {
-    if (!model) return;
-    const list = moves(model.workspaces.map((w) => w.id), want);
-    model.workspaces.sort((a, b) => want.indexOf(a.id) - want.indexOf(b.id));
+  closeTab: (tab) => void closeTab(tab),
+  renameTab: (tab, name) => void send({ type: "rename_tab", tab, name }),
+  moveTab(tab, folder, index) {
+    if (model) moveTab(model, tab, folder, index);
     render();
-    for (const move of list) void send({ type: "move_workspace", ...move });
+    void send({ type: "move_tab", tab, folder, index });
   },
-  openFolder: () => run("open_folder"),
-  newWorktree,
+  tabMenu,
+  collapse(folder, collapsed) {
+    const found = folderWith(folder);
+    if (found) found.collapsed = collapsed;
+    render();
+    void send({ type: "collapse_folder", folder, collapsed });
+  },
+  renameFolder: (folder, name) => void send({ type: "rename_folder", folder, name }),
+  moveFolder: (folder, index) => void send({ type: "move_folder", folder, index }),
+  folderMenu,
+  newTab: (folder) => void newTab(folder),
+  newWorktree(folder) {
+    const repo = repoFor(folderWith(folder));
+    if (repo) newWorktree(repo);
+  },
+  newFolder: () => run("new_folder"),
+  openProject: () => run("open_folder"),
   jump: () => run("jump"),
+  renamed() {
+    render();
+    if (front !== null && !dialogOpen()) panes.focusTerm(front);
+  },
 }, keyFor("jump") ?? null);
 
 const empty = h("div", { class: "empty", hidden: true },
-  h("p", {}, "No folders open"),
-  h("button", { class: "btn", onclick: () => run("open_folder") }, "Open folder",
+  h("p", {}, "Nothing is open"),
+  h("button", { class: "btn", onclick: () => run("open_folder") }, "Open project",
     keyFor("open_folder") && h("kbd", {}, keyFor("open_folder")!)));
 
-document.body.append(sidebar.el, h("main", { class: "main" }, tabs.el, panes.el, empty));
+document.body.append(sidebar.el, h("main", { class: "main" }, panes.el, empty));
 
 function render(): void {
   if (!model) return;
   const now = Date.now();
-  const { workspace, tab } = current();
-  sidebar.render(model, workspace?.id ?? null, now);
-  tabs.render(model, workspace);
-  empty.hidden = workspace !== null;
-  panes.el.hidden = workspace === null;
+  const { tab } = current();
+  sidebar.render(model, tab?.id ?? null, now);
+  empty.hidden = tab !== null;
+  panes.el.hidden = tab === null;
   panes.render(model, tab, home, now);
 
   const target = tab?.focused_pane ?? null;
@@ -183,57 +196,82 @@ function announce(): void {
 function focusPane(pane: Id): void {
   if (!model || pane === front) return;
   focusIn(model, pane);
-  const home = model.workspaces.find((w) => panesOf(model!, w).some((p) => p.id === pane));
-  if (home) remember(home.id);
+  const place = tabWith(model, pane);
+  if (place) remember(place.tab.id);
   render();
 }
 
-function remember(workspace: Id): void {
-  selected = workspace;
-  localStorage.setItem("selected", String(workspace));
+function remember(tab: Id): void {
+  selected = tab;
+  localStorage.setItem("tab", String(tab));
 }
 
-function select(workspace: Id): void {
-  remember(workspace);
-  // A workspace that was just opened may not be in the model yet. Its snapshot will draw it.
-  if (!model?.workspaces.some((w) => w.id === workspace)) return;
+function select(tab: Id): void {
+  remember(tab);
+  // A tab that was just opened may not be in the model yet. Its snapshot will draw it.
+  if (!model || !placeOf(model, tab)) return;
   render();
   if (front !== null) panes.focusTerm(front);
 }
 
-async function openFolder(path: string): Promise<void> {
-  const opened = await send<{ workspace: Id }>({ type: "open_folder", path });
-  if (opened) select(opened.workspace);
+/** Sends a request that opens a tab, and shows that tab. */
+async function open(request: Request): Promise<void> {
+  const opened = await send<{ tab: Id }>(request);
+  if (opened) select(opened.tab);
+}
+
+/** Opens a tab in a folder, or next to the one on screen. It starts where the folder's last tab is. */
+async function newTab(folder?: Id): Promise<void> {
+  if (!model) return;
+  const inFolder = folderWith(folder)?.tabs.at(-1);
+  const near = placeOf(model, inFolder ?? null) ?? current();
+  if (near.workspace) return open({ type: "new_tab", workspace: near.workspace.id, folder });
+  // Nothing is open at all, so it can only start at home.
+  const opened = await send<{ tab: Id }>({ type: "open_folder", path: home });
+  if (opened && folder !== undefined) await send({ type: "move_tab", tab: opened.tab, folder, index: 0 });
+  if (opened) select(opened.tab);
 }
 
 function split(pane: Id, dir: Dir): void {
   void send({ type: "split", pane, dir });
 }
 
-async function closeWorkspace(id: Id): Promise<void> {
-  const workspace = model?.workspaces.find((w) => w.id === id);
-  if (!model || !workspace) return;
-  const stops = whatStops(workspace);
-  if (stops || workspace.is_worktree) {
-    const answer = await ask(`Close ${workspaceName(workspace)}?`, `${stops}The folder stays as it is.`, [
+async function closeTab(id: Id): Promise<void> {
+  const place = model && placeOf(model, id);
+  if (!model || !place) return;
+  const { tab, workspace } = place;
+  const busy = panesOf(model, [tab]).some((pane) => isRunning(pane) && (pane.running !== null || pane.state !== "idle"));
+  const lastOfWorktree = workspace.is_worktree && workspace.tabs.length === 1;
+  if (busy || lastOfWorktree) {
+    const answer = await ask(`Close ${tabTitle(model, place)}?`, `${whatStops([tab])}The files stay as they are.`, [
       { value: "cancel", label: "Cancel" },
-      ...(workspace.is_worktree ? [{ value: "remove", label: "Remove worktree…" }] : []),
-      { value: "close", label: "Close workspace" },
+      ...(lastOfWorktree ? [{ value: "remove", label: "Remove worktree…" }] : []),
+      { value: "close", label: "Close tab" },
     ]);
     if (answer === "remove") return removeWorktree(workspace);
     if (answer !== "close") return;
   }
-  await send({ type: "close_workspace", workspace: id });
+  await send({ type: "close_tab", tab: id });
 }
 
-function whatStops(workspace: Workspace): string {
-  const running = panesOf(model!, workspace).filter(isRunning).length;
-  return running === 0 ? "" : running === 1 ? "Its terminal stops. " : `Its ${running} terminals stop. `;
+async function closeFolder(folder: Folder): Promise<void> {
+  if (!model) return;
+  const tabs = folder.tabs.flatMap((id) => placeOf(model!, id)?.tab ?? []);
+  const count = tabs.length === 1 ? "1 tab" : `${tabs.length} tabs`;
+  const answer = await ask(`Close all tabs in ${folder.name}?`, `That is ${count}. ${whatStops(tabs)}The files stay as they are, and so do worktrees.`, [
+    { value: "cancel", label: "Cancel" }, { value: "close", label: `Close ${count}` },
+  ]);
+  if (answer === "close") await send({ type: "close_folder", folder: folder.id });
+}
+
+function whatStops(tabs: Tab[]): string {
+  const running = panesOf(model!, tabs).filter(isRunning).length;
+  return running === 0 ? "" : running === 1 ? "Its terminal stops. " : `${running} terminals stop. `;
 }
 
 async function removeWorktree(workspace: Workspace): Promise<void> {
-  const name = workspaceName(workspace);
-  const body = `${whatStops(workspace)}Its folder is deleted, along with files that git ignores. The branch is kept.`;
+  const name = whereOf(workspace);
+  const body = `${whatStops(workspace.tabs)}Its folder on disk is deleted, along with files that git ignores. The branch is kept.`;
   const sure = await ask(`Remove ${name}?`, body, [{ value: "cancel", label: "Cancel" }, { value: "remove", label: "Remove worktree" }]);
   if (sure !== "remove") return;
   const remove = (force: boolean) => send<{ removed: boolean; why?: string }>({ type: "worktree_remove", workspace: workspace.id, force });
@@ -244,6 +282,72 @@ async function removeWorktree(workspace: Workspace): Promise<void> {
     { value: "keep", label: "Keep worktree" },
   ]);
   if (anyway === "remove") await remove(true);
+}
+
+/** Lets the user choose from the repo's worktrees that are not open. There can be hundreds. */
+async function openWorktree(repo: Repo): Promise<void> {
+  const list = await send<{ folder: string; branch: string | null }[]>({ type: "worktrees", repo: repo.id });
+  if (!list) return;
+  if (list.length === 0) return notice(`Every worktree of ${repo.name} is open.`);
+  openPalette(list.map(({ folder, branch }) => ({
+    title: branch ?? displayPath(folder, home), note: branch ? displayPath(folder, home) : undefined,
+    run: () => void open({ type: "open_folder", path: folder }),
+  })), undefined, `Open a worktree of ${repo.name}`);
+}
+
+// ---------- folders in the sidebar ----------
+
+const folderWith = (id: Id | undefined): Folder | undefined => model?.folders.find((folder) => folder.id === id);
+
+/** The git repo that a folder was made for. */
+const repoFor = (folder: Folder | undefined): Repo | undefined =>
+  folder?.root ? model?.repos.find((repo) => repo.git && repo.root.toLowerCase() === folder.root!.toLowerCase()) : undefined;
+
+/** Makes a folder and lets the user type its name. */
+async function newFolder(): Promise<Id | undefined> {
+  const made = await send<{ folder: Id }>({ type: "new_folder", name: "New folder" });
+  if (made) {
+    sidebar.nameNew(made.folder);
+    render();
+  }
+  return made?.folder;
+}
+
+function folderMenu(id: Id, x: number, y: number): void {
+  const folder = folderWith(id);
+  if (!folder) return;
+  const repo = repoFor(folder);
+  const worktrees: Choice[] = repo ? [
+    { title: "New worktree…", run: () => newWorktree(repo) },
+    { title: "Open worktree…", run: () => void openWorktree(repo) },
+  ] : [];
+  openMenu(x, y, [
+    { title: "Rename", run: () => sidebar.renameFolder(id) },
+    { title: "New tab", run: () => void newTab(id) },
+    ...worktrees,
+    null,
+    ...(folder.tabs.length > 0 ? [{ title: "Close all tabs…", run: () => void closeFolder(folder) }] : []),
+    { title: folder.tabs.length > 0 ? "Delete folder, keep its tabs" : "Delete folder", run: () => void send({ type: "delete_folder", folder: id }) },
+  ]);
+}
+
+function tabMenu(id: Id, x: number, y: number): void {
+  const place = model && placeOf(model, id);
+  if (!model || !place) return;
+  const { tab, workspace } = place;
+  const to = (folder: Id | null) => void send({ type: "move_tab", tab: id, folder, index: folderWith(folder ?? undefined)?.tabs.length ?? model!.loose.length });
+  const elsewhere = model.folders.filter((folder) => !folder.tabs.includes(id));
+  openMenu(x, y, [
+    { title: "Rename", run: () => sidebar.renameTab(id) },
+    ...(tab.name ? [{ title: "Name it after its session", run: () => void send({ type: "rename_tab", tab: id, name: "" }) }] : []),
+    null,
+    ...elsewhere.map((folder) => ({ title: `Move to ${folder.name}`, run: () => to(folder.id) })),
+    { title: "Move to a new folder", run: () => void newFolder().then((folder) => folder !== undefined && to(folder)) },
+    ...(model.loose.includes(id) ? [] : [{ title: "Move out of the folder", run: () => to(null) }]),
+    null,
+    ...(workspace.is_worktree ? [{ title: "Remove worktree…", run: () => void removeWorktree(workspace) }] : []),
+    { title: "Close tab", run: () => void closeTab(id) },
+  ]);
 }
 
 const repoOf = (workspace: Workspace | null): Repo | undefined => model?.repos.find((repo) => repo.id === workspace?.repo);
@@ -260,8 +364,8 @@ function newWorktree(repo: Repo): void {
     const steps = found && (found.project.worktree.setup !== null || found.project.worktree.layout.length > 0);
     const asked = steps && !found.trusted;
     if (asked && (await approve(near, found, "Create without them")) === null) return false;
-    const made = await backend.request<{ workspace: Id; setup_skipped: boolean }>({ type: "worktree_create", repo: repo.id, ...wanted });
-    select(made.workspace);
+    const made = await backend.request<{ tab: Id; setup_skipped: boolean }>({ type: "worktree_create", repo: repo.id, ...wanted });
+    select(made.tab);
     if (mistake) explain(mistake);
     else if (made.setup_skipped && !asked) {
       notice("The setup for new worktrees was skipped, because this branch has a version of .muxboard.json that you have not approved.");
@@ -278,13 +382,13 @@ const projectOf = (workspace: Workspace): Promise<ProjectFile | undefined> =>
 
 /** Asks the user to approve the project file as it was just read. Null if they pressed Escape. */
 async function approve(workspace: Workspace, found: ProjectFile, refuse: string): Promise<boolean | null> {
-  const answer = await askApproval(repoOf(workspace)?.name ?? workspaceName(workspace), found, refuse);
+  const answer = await askApproval(repoOf(workspace)?.name ?? whereOf(workspace), found, refuse);
   if (answer) await backend.request({ type: "trust_project", workspace: workspace.id, content: found.content });
   return answer;
 }
 
 async function projectItems(workspace: Workspace): Promise<Item[]> {
-  const repo = repoOf(workspace)?.name ?? workspaceName(workspace);
+  const repo = repoOf(workspace)?.name ?? whereOf(workspace);
   let found: ProjectFile | undefined;
   try {
     found = await projectOf(workspace);
@@ -305,7 +409,7 @@ async function runCommand(workspace: Workspace, { name, command, confirm }: Proj
     const sure = await ask(`Run ${name}?`, command, [{ value: "cancel", label: "Cancel" }, { value: "run", label: "Run" }]);
     if (sure !== "run") return;
   }
-  await send({ type: "run_command", workspace: workspace.id, name });
+  await open({ type: "run_command", workspace: workspace.id, name });
 }
 
 // ---------- files ----------
@@ -346,13 +450,13 @@ type Action = { title: string; run(): void; when?(): boolean };
 
 const inTab = (): boolean => current().tab !== null;
 const frontTerm = (): TermView | undefined => (front === null ? undefined : panes.term(front));
-const manyTabs = (): boolean => (current().workspace?.tabs.length ?? 0) > 1;
+const manyTabs = (): boolean => model !== null && order(model).length > 1;
 
 function step(by: number): void {
-  const { workspace, tab } = current();
-  if (!workspace || !tab) return;
-  const list = workspace.tabs;
-  focusPane(list[(list.indexOf(tab) + by + list.length) % list.length].focused_pane);
+  const { tab } = current();
+  if (!model || !tab) return;
+  const list = order(model).map((place) => place.tab.id);
+  select(list[(list.indexOf(tab.id) + by + list.length) % list.length]);
 }
 
 function focusSide(side: Side): Action {
@@ -369,11 +473,11 @@ function focusSide(side: Side): Action {
 
 function switchTo(n: number): Action {
   return {
-    title: `Switch to workspace ${n}`,
-    when: () => false, // The palette lists workspaces by name instead.
+    title: `Switch to tab ${n}`,
+    when: () => false, // The palette lists tabs by name instead.
     run() {
-      const workspace = model && groups(model).flatMap((g) => g.workspaces)[n - 1];
-      if (workspace) select(workspace.id);
+      const place: Place | undefined = model ? order(model)[n - 1] : undefined;
+      if (place) select(place.tab.id);
     },
   };
 }
@@ -388,17 +492,11 @@ const actions: Record<ActionId, Action> = {
     },
   },
   open_folder: {
-    title: "Open folder",
-    run: () => void backend.pickFolder().then((path) => (path ? openFolder(path) : undefined), explain),
+    title: "Open project",
+    run: () => void backend.pickFolder().then((path) => (path ? open({ type: "open_folder", path }) : undefined), explain),
   },
-  new_tab: {
-    title: "New tab",
-    when: inTab,
-    run() {
-      const { workspace } = current();
-      if (workspace) void send({ type: "new_tab", workspace: workspace.id });
-    },
-  },
+  new_folder: { title: "New folder", run: () => void newFolder() },
+  new_tab: { title: "New tab", run: () => void newTab() },
   split_right: { title: "Split right", when: inTab, run: () => front !== null && split(front, "right") },
   split_down: { title: "Split down", when: inTab, run: () => front !== null && split(front, "down") },
   close_pane: { title: "Close pane", when: inTab, run: () => front !== null && void send({ type: "close_pane", pane: front }) },
@@ -408,14 +506,33 @@ const actions: Record<ActionId, Action> = {
   focus_down: focusSide("down"),
   next_tab: { title: "Next tab", when: manyTabs, run: () => step(1) },
   previous_tab: { title: "Previous tab", when: manyTabs, run: () => step(-1) },
-  rename_tab: { title: "Rename tab", when: manyTabs, run: () => void tabs.rename(current().tab!.id) },
-  close_tab: { title: "Close tab", when: manyTabs, run: () => void send({ type: "close_tab", tab: current().tab!.id }) },
+  rename_tab: {
+    title: "Rename tab",
+    when: inTab,
+    run() {
+      const { tab } = current();
+      if (!tab) return;
+      const hidden = model?.folders.find((folder) => folder.collapsed && folder.tabs.includes(tab.id));
+      if (hidden) hidden.collapsed = false;
+      render();
+      sidebar.renameTab(tab.id);
+    },
+  },
+  close_tab: { title: "Close tab", when: inTab, run: () => void closeTab(current().tab!.id) },
   new_worktree: {
     title: "New worktree",
     when: () => repoOf(current().workspace)?.git ?? false,
     run() {
       const repo = repoOf(current().workspace);
       if (repo?.git) newWorktree(repo);
+    },
+  },
+  open_worktree: {
+    title: "Open worktree",
+    when: () => repoOf(current().workspace)?.git ?? false,
+    run() {
+      const repo = repoOf(current().workspace);
+      if (repo?.git) void openWorktree(repo);
     },
   },
   remove_worktree: {
@@ -436,14 +553,8 @@ const actions: Record<ActionId, Action> = {
   open_editor: { title: "Open folder in editor", when: inTab, run: () => void openPath(current().workspace!.folder) },
   settings: { title: "Settings", run: () => void send<{ path: string }>({ type: "settings_file" }).then((file) => file && openPath(file.path)) },
   toggle_sidebar: { title: "Toggle sidebar", run: () => void document.documentElement.toggleAttribute("data-no-sidebar") },
-  close_workspace: {
-    title: "Close workspace",
-    when: inTab,
-    run: () => void closeWorkspace(current().workspace!.id),
-  },
-  workspace_1: switchTo(1), workspace_2: switchTo(2), workspace_3: switchTo(3),
-  workspace_4: switchTo(4), workspace_5: switchTo(5), workspace_6: switchTo(6),
-  workspace_7: switchTo(7), workspace_8: switchTo(8), workspace_9: switchTo(9),
+  tab_1: switchTo(1), tab_2: switchTo(2), tab_3: switchTo(3), tab_4: switchTo(4), tab_5: switchTo(5),
+  tab_6: switchTo(6), tab_7: switchTo(7), tab_8: switchTo(8), tab_9: switchTo(9),
 };
 
 function run(action: ActionId): void {
@@ -454,10 +565,13 @@ function showPalette(): void {
   const commands: Item[] = (Object.keys(actions) as ActionId[])
     .filter((id) => actions[id].when?.() ?? true)
     .map((id) => ({ title: actions[id].title, key: keyFor(id), run: () => run(id) }));
-  const workspaces: Item[] = !model ? [] : groups(model).flatMap(({ repo, workspaces }) =>
-    workspaces.map((w) => ({ title: workspaceName(w), note: repo.name, run: () => select(w.id) })));
+  const tabs: Item[] = !model ? [] : order(model).map((place) => ({
+    title: tabTitle(model!, place),
+    note: model!.folders.find((folder) => folder.tabs.includes(place.tab.id))?.name,
+    run: () => select(place.tab.id),
+  }));
   const { workspace } = current();
-  openPalette([...commands, ...workspaces], workspace ? projectItems(workspace) : undefined);
+  openPalette([...commands, ...tabs], workspace ? projectItems(workspace) : undefined);
 }
 
 // Capturing, so that a key bound here never reaches the terminal as well.
@@ -498,7 +612,7 @@ setInterval(() => {
 }, 15_000);
 
 if (import.meta.env.DEV) {
-  Object.assign(window, { muxboard: { panes, model: () => model, front: () => front, closeWorkspace: () => run("close_workspace"), stopAll: () => backend.request({ type: "stop_all" }) } });
+  Object.assign(window, { muxboard: { panes, model: () => model, front: () => front, closeTab: () => run("close_tab"), stopAll: () => backend.request({ type: "stop_all" }) } });
 }
 
 Object.assign(handlers, {
@@ -510,7 +624,7 @@ Object.assign(handlers, {
     render();
     announce();
     // An empty window on the very first start would be a dead end, so begin with a shell at home.
-    if (first && next.workspaces.length === 0) void openFolder(home);
+    if (first && next.workspaces.length === 0) void open({ type: "open_folder", path: home });
   },
   onOutput: (pane, data, replay) => panes.output(pane, data, replay),
   async onDisconnected() {

@@ -1,13 +1,13 @@
 // Key bindings: defaults per platform, the user's overrides, and matching key presses.
 
 export type ActionId =
-  | "palette" | "jump" | "open_folder" | "toggle_sidebar"
+  | "palette" | "jump" | "open_folder" | "new_folder" | "toggle_sidebar"
   | "new_tab" | "next_tab" | "previous_tab" | "rename_tab" | "close_tab"
   | "split_right" | "split_down" | "close_pane"
   | "focus_left" | "focus_right" | "focus_up" | "focus_down"
-  | "close_workspace" | "new_worktree" | "remove_worktree"
+  | "new_worktree" | "open_worktree" | "remove_worktree"
   | "copy" | "paste" | "find" | "clear" | "zoom_in" | "zoom_out" | "zoom_reset" | "open_editor" | "settings"
-  | `workspace_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
+  | `tab_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
 
 export type KeyPress = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey">;
 
@@ -51,12 +51,14 @@ export function chordOf(event: KeyPress): string | null {
 export function defaults(platform: string): Record<ActionId, string | null> {
   const mac = platform === "macos";
   const pick = (onMac: string, elsewhere: string) => (mac ? onMac : elsewhere);
-  const workspace = (n: number) => pick(`cmd+${n}`, `ctrl+alt+${n}`);
+  const tab = (n: number) => pick(`cmd+${n}`, `ctrl+alt+${n}`);
   return {
     palette: pick("cmd+shift+p", "ctrl+shift+p"),
     jump: pick("cmd+j", "ctrl+shift+j"),
     open_folder: pick("cmd+o", "ctrl+shift+o"),
+    new_folder: null,
     new_worktree: pick("cmd+shift+n", "ctrl+shift+n"),
+    open_worktree: null,
     remove_worktree: null,
     toggle_sidebar: pick("cmd+b", "ctrl+shift+b"),
     new_tab: pick("cmd+t", "ctrl+shift+t"),
@@ -71,7 +73,6 @@ export function defaults(platform: string): Record<ActionId, string | null> {
     focus_right: pick("alt+cmd+right", "alt+right"),
     focus_up: pick("alt+cmd+up", "alt+up"),
     focus_down: pick("alt+cmd+down", "alt+down"),
-    close_workspace: null,
     // On a Mac the Edit menu has these. Ctrl+C and Ctrl+V are in term.ts, because they depend on
     // whether text is selected.
     copy: pick("", "ctrl+shift+c") || null,
@@ -81,9 +82,8 @@ export function defaults(platform: string): Record<ActionId, string | null> {
     zoom_in: pick("cmd+=", "ctrl+="), zoom_out: pick("cmd+-", "ctrl+-"), zoom_reset: pick("cmd+0", "ctrl+0"),
     open_editor: pick("cmd+shift+e", "ctrl+shift+e"),
     settings: pick("cmd+,", "ctrl+,"),
-    workspace_1: workspace(1), workspace_2: workspace(2), workspace_3: workspace(3),
-    workspace_4: workspace(4), workspace_5: workspace(5), workspace_6: workspace(6),
-    workspace_7: workspace(7), workspace_8: workspace(8), workspace_9: workspace(9),
+    tab_1: tab(1), tab_2: tab(2), tab_3: tab(3), tab_4: tab(4), tab_5: tab(5),
+    tab_6: tab(6), tab_7: tab(7), tab_8: tab(8), tab_9: tab(9),
   };
 }
 
