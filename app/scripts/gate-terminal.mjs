@@ -177,7 +177,7 @@ await gate(async () => {
     const at = await page.middle(`[data-pane="${pane}"] .host`);
     await page.eval(`void dispatchEvent(new CustomEvent("mb-drop", { detail: ${JSON.stringify({ paths: [dropped], ...at })} }))`);
     await page.until(`muxboard.front() === ${pane} && ${term(pane)}.text().replaceAll("\\n", "").includes(${JSON.stringify(basename(dropped))})`, "the path");
-    await page.press("escape");
+    await page.press(windows ? "escape" : "ctrl+c"); // What empties the line.
     await page.click(`[data-pane="${other}"] .host`);
     await page.press("ctrl+shift+w");
     await paneCount(1);

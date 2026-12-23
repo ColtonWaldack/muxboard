@@ -196,7 +196,7 @@ fn a_command_kept_out_of_the_history_is_not_named() {
     type_into(&mut client, pane, &enter("echo ready''-now"));
     read_until(&mut client, pane, b"ready-now", WAIT);
     // The leading space hides it. Neither it nor the command before it may show up.
-    type_into(&mut client, pane, &enter(" sleep 0.6; echo sec''ret-done"));
+    type_into(&mut client, pane, &enter(" sleep 1.5; echo sec''ret-done"));
     let deadline = std::time::Instant::now() + Duration::from_millis(500);
     while std::time::Instant::now() < deadline {
         if let Some(muxboard_core::protocol::ServerMsg::Model { model }) =

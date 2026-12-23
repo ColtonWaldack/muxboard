@@ -33,7 +33,7 @@ export async function startVite(port, env = {}) {
   const child = spawn(process.execPath, args, { cwd: app, env: { ...process.env, ...cache, ...env }, windowsHide: true, stdio: "ignore" });
   process.on("exit", () => child.kill());
   const up = () => fetch(`http://localhost:${port}/`).then((r) => r.ok, () => false);
-  await until(up, "the dev server");
+  await until(up, "the dev server", 30_000);
   return { url: `http://localhost:${port}/`, stop: () => child.kill() };
 }
 
@@ -111,7 +111,11 @@ export async function startBrowser(port, scale = 1) {
     until: (expression, what = expression, timeout) => until(() => page.eval(expression).catch(() => false), what, timeout),
     async goto(url) {
       await send("Page.navigate", { url });
-      await page.until("document.querySelector('.pane') !== null", "the first pane");
+      await page.until("document.querySelector('.pane') !== null", "the first pane", 30_000).catch(async (error) => {
+        const files = "performance.getEntriesByType('resource').map((file) => file.name.split('/').at(-1) + ' ' + Math.round(file.startTime) + '+' + Math.round(file.duration)).slice(-5)";
+        const about = await page.eval(`JSON.stringify({ state: document.readyState, started: !!window.muxboard, now: Math.round(performance.now()), files: ${files} })`).catch(String);
+        throw new Error(`${error.message}; ${about}; ${complaints.slice(-3).join(" | ")}`);
+      });
     },
     theme: (value) => send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }] }),
     /** Presses a chord such as "ctrl+shift+p". A real browser also edits, which `commands` stands for. */
