@@ -134,6 +134,14 @@ fn start_dir(cwd: &str, workspace_folder: &str) -> PathBuf {
     [cwd, workspace_folder].into_iter().map(PathBuf::from).find(|dir| dir.is_dir()).unwrap_or_else(home_dir)
 }
 
+/// This process's PATH with the folder of the `muxboard` program in front.
+fn path_with_own_folder() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let folders = std::iter::once(exe.parent()?.to_path_buf()).chain(std::env::split_paths(&path));
+    std::env::join_paths(folders).ok()?.into_string().ok()
+}
+
 /// Unix time in milliseconds.
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
@@ -450,6 +458,11 @@ impl Daemon {
         let folder = folder.unwrap_or_default();
         let Some(spec) = self.model.panes.get_mut(&pane) else { return };
         let mut env = vec![("MUXBOARD_PANE", pane.to_string()), ("MUXBOARD_WORKSPACE", workspace.to_string())];
+        // So that `muxboard` works in the pane and talks to this daemon.
+        env.push(("MUXBOARD_DATA_DIR", self.dir.to_string_lossy().into_owned()));
+        if let Some(path) = path_with_own_folder() {
+            env.push(("PATH", path));
+        }
         if cfg!(unix) {
             env.push(("TERM", "xterm-256color".to_string()));
             env.push(("COLORTERM", "truecolor".to_string()));
