@@ -42,3 +42,14 @@ fn a_second_daemon_for_the_same_data_folder_exits_with_an_error() {
     // The first one is still serving.
     daemon.client();
 }
+
+#[cfg(unix)]
+#[test]
+fn only_the_user_can_reach_the_socket_and_the_data_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    // Also when the folder was there before and open to everyone.
+    let daemon = TestDaemon::start_with(|dir, _| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap());
+    assert_eq!(mode(&daemon.dir), 0o700);
+    assert_eq!(mode(&daemon.dir.join("daemon.sock")), 0o600);
+}

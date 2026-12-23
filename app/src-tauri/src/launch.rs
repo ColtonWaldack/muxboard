@@ -1,6 +1,7 @@
 //! Finds the daemon, starting it if it is not running.
 
 use muxboard_core::ipc::{self, Stream};
+use muxboard_core::paths;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -37,7 +38,7 @@ fn daemon_binary() -> io::Result<PathBuf> {
 }
 
 fn start_daemon(dir: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
+    paths::make_private(dir)?;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("daemon.log"))?;
     let mut command = Command::new(daemon_binary()?);
     command.arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);

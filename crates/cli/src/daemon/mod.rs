@@ -137,7 +137,7 @@ pub fn run() -> io::Result<()> {
         windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 0);
     }
     let dir = paths::data_dir();
-    create_private_dir(&dir)?;
+    paths::make_private(&dir)?;
     if Client::connect_raw(&dir).is_ok() {
         return Err(io::Error::new(io::ErrorKind::AddrInUse, "already running for this data folder"));
     }
@@ -176,17 +176,6 @@ pub fn run() -> io::Result<()> {
     daemon.run(rx);
     ptys::wait_until_closed(CLOSE_LIMIT);
     Ok(())
-}
-
-fn create_private_dir(dir: &Path) -> io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir)
 }
 
 fn home_dir() -> PathBuf {

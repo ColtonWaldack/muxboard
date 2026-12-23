@@ -1,6 +1,7 @@
 //! Where muxboard keeps its files, and what its socket is called.
 
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// The data folder. `MUXBOARD_DATA_DIR` overrides the platform default, which lets tests and
@@ -25,6 +26,21 @@ fn resolve_data_dir(over: Option<OsString>, appdata: Option<OsString>, home: Opt
     } else {
         home.join(".local/share/muxboard")
     }
+}
+
+/// Creates the data folder if it is missing. On Unix nobody but its owner can look inside, even if
+/// it was there before and open to others. On Windows it inherits that from the user's profile.
+pub fn make_private(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    only_for_owner(dir, 0o700)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+pub fn only_for_owner(path: &Path, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 /// The daemon's named pipe on Windows. It is derived from the data folder, so two data folders

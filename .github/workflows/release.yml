@@ -40,8 +40,9 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci
       - run: npm run build && npm test
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
       - name: Interface checks
+        if: ${{ !cancelled() }}
         run: |
           cargo build -p muxboard
           node scripts/gate.mjs 1

@@ -72,12 +72,12 @@ pub fn listen(data_dir: &Path) -> io::Result<Listener> {
         let owner_only = SecurityDescriptor::deserialize(widestring::u16cstr!("D:P(A;;GA;;;OW)"))?;
         options.security_descriptor(owner_only)
     };
+    let listener = options.create_sync()?;
+    // macOS cannot do this before the socket has its name. Until it is done, the folder is what
+    // keeps others out: see `paths::make_private`.
     #[cfg(unix)]
-    let options = {
-        use interprocess::os::unix::local_socket::ListenerOptionsExt;
-        options.mode(0o600)
-    };
-    options.create_sync()
+    paths::only_for_owner(&paths::socket_path(data_dir), 0o600)?;
+    Ok(listener)
 }
 
 /// Ends the daemon of this data folder and everything in its terminals, whichever version of the
