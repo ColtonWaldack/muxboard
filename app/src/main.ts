@@ -198,7 +198,7 @@ async function removeWorktree(workspace: Workspace): Promise<void> {
   const remove = (force: boolean) => send<{ removed: boolean; why?: string }>({ type: "worktree_remove", workspace: workspace.id, force });
   const result = await remove(false);
   if (!result || result.removed) return;
-  const anyway = await ask(`Remove ${name} anyway?`, `${result.why} Removing the worktree loses them for good.`, [
+  const anyway = await ask(`Remove ${name} anyway?`, result.why ?? "", [
     { value: "remove", label: "Remove anyway" },
     { value: "keep", label: "Keep worktree" },
   ]);

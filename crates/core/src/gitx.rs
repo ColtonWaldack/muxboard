@@ -138,19 +138,26 @@ pub fn add_worktree(root: &str, branch: &str, base: &str) -> Result<String, Stri
     Ok(folder)
 }
 
-/// Why removing a worktree would lose work, or None when it would not.
+const FOR_GOOD: &str = "Removing the worktree loses them for good.";
+
+/// What speaks against removing a worktree, or None when nothing would be lost. Anything it
+/// says here takes `force`.
 pub fn unsaved_work(top: &str) -> Result<Option<String>, String> {
     if !Path::new(top).exists() {
         return Ok(None);
     }
     match git(top, &["status", "--porcelain"])?.lines().count() {
         0 => {}
-        1 => return Ok(Some("1 file has changes that are not committed.".into())),
-        n => return Ok(Some(format!("{n} files have changes that are not committed."))),
+        1 => return Ok(Some(format!("1 file has changes that are not committed. {FOR_GOOD}"))),
+        n => return Ok(Some(format!("{n} files have changes that are not committed. {FOR_GOOD}"))),
     }
     let detached = git(top, &["symbolic-ref", "--quiet", "HEAD"]).is_err();
     if detached && git(top, &["for-each-ref", "--count=1", "--contains", "HEAD"])?.is_empty() {
-        return Ok(Some("It has commits that are on no branch.".into()));
+        return Ok(Some(format!("It has commits that are on no branch. {FOR_GOOD}")));
+    }
+    // Git keeps the submodules that are checked out in a worktree here, and then insists on force.
+    if native(&git(top, &["rev-parse", "--absolute-git-dir"])?, top).join("modules").exists() {
+        return Ok(Some("It has submodules. Work in them that is not pushed is lost with the worktree.".into()));
     }
     Ok(None)
 }
@@ -576,9 +583,10 @@ mod tests {
         let repo = TempRepo::new();
         let folder = add_worktree(&repo.root, "fix", "main").unwrap();
         std::fs::write(Path::new(&folder).join("new.txt"), "x").unwrap();
-        assert_eq!(unsaved_work(&folder).unwrap().as_deref(), Some("1 file has changes that are not committed."));
+        let why = || unsaved_work(&folder).unwrap().unwrap();
+        assert!(why().starts_with("1 file has changes that are not committed."), "got {}", why());
         std::fs::write(Path::new(&folder).join("file.txt"), "changed").unwrap();
-        assert_eq!(unsaved_work(&folder).unwrap().as_deref(), Some("2 files have changes that are not committed."));
+        assert!(why().starts_with("2 files have changes that are not committed."), "got {}", why());
         assert!(remove_worktree(&repo.root, &folder, false).is_err());
         assert!(Path::new(&folder).join("new.txt").exists());
         remove_worktree(&repo.root, &folder, true).unwrap();
@@ -592,7 +600,24 @@ mod tests {
         git(&folder, &["checkout", "-q", "--detach"]).unwrap();
         assert_eq!(unsaved_work(&folder).unwrap(), None, "the commit is still on a branch");
         git(&folder, &["commit", "-q", "--allow-empty", "-m", "loose"]).unwrap();
-        assert_eq!(unsaved_work(&folder).unwrap().as_deref(), Some("It has commits that are on no branch."));
+        let why = unsaved_work(&folder).unwrap().unwrap();
+        assert!(why.starts_with("It has commits that are on no branch."), "got {why}");
+    }
+
+    #[test]
+    fn a_worktree_with_submodules_asks_because_git_wants_force() {
+        let repo = TempRepo::new();
+        let library = TempRepo::new();
+        repo.git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &library.root, "lib"]);
+        repo.git(&["commit", "-q", "-m", "with a library"]);
+        let folder = add_worktree(&repo.root, "fix", "main").unwrap();
+        assert_eq!(unsaved_work(&folder).unwrap(), None, "they are not checked out in it");
+        git(&folder, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init"]).unwrap();
+        assert!(remove_worktree(&repo.root, &folder, false).is_err());
+        let why = unsaved_work(&folder).unwrap().unwrap();
+        assert!(why.contains("submodules"), "got {why}");
+        remove_worktree(&repo.root, &folder, true).unwrap();
+        assert!(!Path::new(&folder).exists());
     }
 
     #[test]

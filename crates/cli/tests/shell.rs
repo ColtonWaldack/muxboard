@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::{attach_ready, model_where, ok, read_until, type_into, TestDaemon};
+#[cfg(windows)]
+use common::attach_ready;
+use common::{model_where, ok, read_until, type_into, TestDaemon};
 use muxboard_core::ipc::Client;
 use muxboard_core::model::{Id, Model};
 use muxboard_core::protocol::Request;
@@ -123,6 +125,29 @@ mod windows {
         let said = read_until(&mut client, pane, b"UserPromptSubmit: /mnt/", WAIT);
         assert!(String::from_utf8_lossy(&said).contains("wsl.localhost"), "it should mean the settings inside WSL");
     }
+}
+
+/// The default shell on a Mac. It keeps the user's startup files and is followed like the others.
+#[cfg(unix)]
+#[test]
+fn zsh() {
+    if !Path::new("/bin/zsh").exists() {
+        return;
+    }
+    let daemon = TestDaemon::start_with(|dir, command| {
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("inner")).unwrap();
+        std::fs::write(home.join(".zshrc"), "alias hi='echo from-rc'\n").unwrap();
+        command.env("HOME", home).env_remove("ZDOTDIR");
+    });
+    let home = daemon.dir.canonicalize().unwrap().join("home");
+    let mut client = daemon.client();
+    let pane = open(&mut client, &home, &["/bin/zsh", "-l"]);
+    ok(&mut client, Request::Attach { pane });
+    read_until(&mut client, pane, b"\x1b]7;file://", WAIT);
+    follows_folder_and_command(&mut client, pane, &home.join("inner"), "cd inner", "sleep 0.7");
+    type_into(&mut client, pane, &enter("hi"));
+    read_until(&mut client, pane, b"from-rc", WAIT);
 }
 
 /// Bash with startup files of its own, so that the test knows what is in them.

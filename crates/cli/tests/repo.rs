@@ -279,7 +279,11 @@ fn after_a_setup_that_fails_nothing_else_starts_and_the_pane_asks_for_you() {
     approve(&mut client, main);
     let made = create(&mut client, repo_id, "fix", Some("git tag started"));
     let pane = made["pane"].as_u64().unwrap() as Id;
-    model_where(&mut client, |m| matches!(&m.panes[&pane].state, PaneState::Needs { text, .. } if text.contains("setup")));
+    model_where(&mut client, |m| {
+        // A snapshot from before the pane was made may still be on its way.
+        let state = m.panes.get(&pane).map(|pane| &pane.state);
+        matches!(state, Some(PaneState::Needs { text, .. }) if text.contains("setup"))
+    });
     assert_eq!(git(&repo, &["tag"]), "");
 }
 
@@ -302,7 +306,7 @@ fn a_project_command_runs_only_while_its_file_is_as_approved() {
 
     if cfg!(windows) {
         // Its tab is at a prompt again, so it is used a second time.
-        model_where(&mut client, |m| m.panes[&pane].running.is_none());
+        model_where(&mut client, |m| m.panes.get(&pane).is_some_and(|pane| pane.running.is_none()));
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(ok(&mut client, run()).unwrap()["pane"], pane);
         read_until(&mut client, pane, b"main", WAIT);
