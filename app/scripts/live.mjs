@@ -34,8 +34,10 @@ if (mac) {
   const [there, here] = [defaults("windows"), defaults("macos")];
   const same = { "ctrl+shift+c": "cmd+c", "ctrl+v": "cmd+v" };
   for (const [action, chord] of Object.entries(there)) if (chord && here[action]) same[chord] = here[action];
-  const press = page.press;
-  page.press = (chord, commands) => press(same[chord] ?? chord, commands);
+  const { press, clickAt } = page;
+  // Copying is left to the browser there, which has to be told what the keys mean.
+  page.press = (chord, commands) => press(same[chord] ?? chord, chord === "ctrl+shift+c" ? ["copy"] : commands);
+  page.clickAt = (at, how = {}) => clickAt(at, { ...how, modifiers: how.modifiers?.map((key) => (key === "ctrl" ? "cmd" : key)) });
 }
 /** The interface connected to the daemon. */
 export const url = `${vite.url}?live`;
