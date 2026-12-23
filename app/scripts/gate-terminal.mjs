@@ -54,11 +54,15 @@ await gate(async () => {
     await page.clickAt(await find(pane, "apple"), { count: 2 });
     await page.press("ctrl+c");
     await page.until(`navigator.clipboard.readText().then((text) => text === "apple")`, "the word in the clipboard");
-    await enter(windows ? "Start-Sleep 60" : "sleep 60");
-    await sleep(700);
+    const running = `muxboard.model().panes.find((p) => p.id === ${pane}).running`;
+    const nap = windows ? "Start-Sleep 60" : "sleep 60";
+    await enter(nap);
+    // While PowerShell still reads the line, Ctrl+C is a key like any other and interrupts nothing.
+    await page.until(`${running} === "${nap}"`, "the command to start");
+    await sleep(200);
     await page.press("ctrl+c"); // The selection is gone after a copy.
     // Windows drops what was typed ahead when it interrupts, so wait for the prompt.
-    await page.until(`muxboard.model().panes.find((p) => p.id === ${pane}).running === null`, "the prompt");
+    await page.until(`${running} === null`, "the prompt");
     await runs(pane, "still", "-awake");
   });
 
