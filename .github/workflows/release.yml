@@ -6,6 +6,10 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      quick:
+        description: Only build the installers and try them out
+        type: boolean
 
 permissions:
   contents: read
@@ -40,9 +44,10 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci
       - run: npm run build && npm test
-      - run: cargo test --workspace --no-fail-fast
+      - if: ${{ !inputs.quick }}
+        run: cargo test --workspace --no-fail-fast
       - name: Interface checks
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.quick }}
         run: |
           cargo build -p muxboard
           node scripts/gate.mjs 1

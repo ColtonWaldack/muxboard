@@ -3,7 +3,7 @@
 // Only for a machine that nobody works on:  CI=true node scripts/try-installer.mjs <folder>
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { app, sleep, until } from "./browser.mjs";
@@ -12,7 +12,7 @@ if (!process.env.CI) throw new Error("This installs muxboard and opens its windo
 const windows = process.platform === "win32";
 const out = resolve(process.argv[2] ?? "tried");
 mkdirSync(out, { recursive: true });
-const run = (program, ...args) => execFileSync(program, args, { encoding: "utf8" }).trim();
+const run = (program, ...args) => execFileSync(program, args, { encoding: "utf8", stdio: "pipe" }).trim();
 const powershell = (script) => run("pwsh", "-NoProfile", "-Command", script);
 const only = (folder, ending) => join(folder, readdirSync(folder).find((name) => name.endsWith(ending)));
 
@@ -55,7 +55,9 @@ const picture = (name) => {
 };
 
 const started = spawn(window, [], { stdio: "ignore", cwd: homedir() });
-const list = () => { try { return run(muxboard, "list"); } catch { return ""; } };
+let complaint = "";
+const list = () => { try { return run(muxboard, "list"); } catch (error) { complaint = String(error.stderr); return ""; } };
+const data = windows ? join(process.env.APPDATA, "muxboard") : join(homedir(), "Library/Application Support/muxboard");
 const seen = new Set();
 try {
   await until(() => /idle/.test(list()), "a terminal in the window", 60_000);
@@ -65,6 +67,11 @@ try {
     for (const one of connections()) seen.add(one);
     await sleep(1000);
   }
+} catch (error) {
+  const log = join(data, "daemon.log");
+  console.log(`the command says: ${complaint}\ndaemon.log: ${existsSync(log) ? readFileSync(log, "utf8") : "missing"}`);
+  console.log(windows ? powershell("Get-CimInstance Win32_Process -Filter \"Name like 'muxboard%'\" | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }") : run("sh", "-c", "ps ax | grep -i muxboar[d]; true"));
+  throw error;
 } finally {
   picture("window");
   writeFileSync(join(out, "connections.txt"), [...seen].join("\n"));
