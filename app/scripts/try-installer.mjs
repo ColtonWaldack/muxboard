@@ -1,0 +1,81 @@
+// Installs the bundle that was just built, opens the real window, and checks that a terminal
+// starts in it and that nothing connects to another computer. Leaves a picture of the screen.
+// Only for a machine that nobody works on:  CI=true node scripts/try-installer.mjs <folder>
+
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { app, sleep, until } from "./browser.mjs";
+
+if (!process.env.CI) throw new Error("This installs muxboard and opens its window, so it only runs with CI=true.");
+const windows = process.platform === "win32";
+const out = resolve(process.argv[2] ?? "tried");
+mkdirSync(out, { recursive: true });
+const run = (program, ...args) => execFileSync(program, args, { encoding: "utf8" }).trim();
+const powershell = (script) => run("pwsh", "-NoProfile", "-Command", script);
+const only = (folder, ending) => join(folder, readdirSync(folder).find((name) => name.endsWith(ending)));
+
+let window, muxboard;
+if (windows) {
+  run(only(join(app, "../target/release/bundle/nsis"), ".exe"), "/S");
+  const installed = join(process.env.LOCALAPPDATA, "muxboard");
+  [window, muxboard] = ["muxboard-app.exe", "muxboard.exe"].map((name) => join(installed, name));
+} else {
+  const volume = join(out, "volume");
+  run("hdiutil", "attach", "-nobrowse", "-mountpoint", volume, only(join(app, "../target/universal-apple-darwin/release/bundle/dmg"), ".dmg"));
+  run("cp", "-R", join(volume, "muxboard.app"), "/Applications/");
+  run("hdiutil", "detach", volume);
+  run("codesign", "--verify", "--deep", "--strict", "/Applications/muxboard.app");
+  [window, muxboard] = ["muxboard-app", "muxboard"].map((name) => join("/Applications/muxboard.app/Contents/MacOS", name));
+  for (const program of [window, muxboard]) console.log(`${program}: ${run("lipo", "-archs", program)}`);
+}
+
+/** Connections of the app, its background process and its web view, apart from those within this computer. */
+function connections() {
+  if (windows) {
+    return powershell(`
+      $all = Get-CimInstance Win32_Process
+      $ids = @(($all | Where-Object Name -in 'muxboard-app.exe', 'muxboard.exe').ProcessId)
+      $ids += ($all | Where-Object { $_.Name -eq 'msedgewebview2.exe' }).ProcessId
+      Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -in $ids -and $_.RemoteAddress -notin '127.0.0.1', '::1', '0.0.0.0', '::' } |
+        ForEach-Object { $id = $_.OwningProcess; "$(($all | Where-Object ProcessId -eq $id).CommandLine -replace '^.*(--utility-sub-type=\\S+|--type=\\S+|muxboard\\S*).*$', '$1') -> $($_.RemoteAddress):$($_.RemotePort)" }`)
+      .split(/\r?\n/).filter(Boolean);
+  }
+  let text = "";
+  try { text = run("lsof", "-nP", "-i"); } catch {} // It ends with an error when there is nothing to list.
+  return text.split("\n").filter((line) => /^(muxboard|com\.apple\.WebKit|com\.apple)/.test(line) && line.includes("->") && !/->(127\.0\.0\.1|\[::1\])/.test(line));
+}
+
+const picture = (name) => {
+  const file = join(out, `${name}.png`);
+  if (!windows) return run("screencapture", "-x", file);
+  powershell(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [Windows.Forms.SystemInformation]::VirtualScreen
+    $p = New-Object Drawing.Bitmap $b.Width, $b.Height; [Drawing.Graphics]::FromImage($p).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size); $p.Save('${file}')`);
+};
+
+const started = spawn(window, [], { stdio: "ignore", cwd: homedir() });
+const list = () => { try { return run(muxboard, "list"); } catch { return ""; } };
+const seen = new Set();
+try {
+  await until(() => /idle/.test(list()), "a terminal in the window", 60_000);
+  console.log(`it runs:\n${list()}`);
+  run(muxboard, "send", "--pane", /^\s+(\d+)/m.exec(list())[1], "--enter", "git --version");
+  for (let n = 0; n < 30; n++) {
+    for (const one of connections()) seen.add(one);
+    await sleep(1000);
+  }
+} finally {
+  picture("window");
+  writeFileSync(join(out, "connections.txt"), [...seen].join("\n"));
+  started.kill();
+  run(muxboard, "stop");
+}
+if (seen.size > 0) throw new Error(`something went online:\n${[...seen].join("\n")}`);
+console.log("no connection to another computer in 30 seconds");
+
+if (windows) {
+  run(join(window, "../uninstall.exe"), "/S");
+  await until(() => !existsSync(muxboard), "the uninstaller to finish", 30_000);
+  console.log("uninstalled");
+}
