@@ -10,8 +10,12 @@ Use a repo you can throw away for the worktree part.
 - [ ] The app starts and shows a shell in your home folder.
 - [ ] Close the window with something running: it asks, and "Keep running" is the default. Open the app again: the program is still running and its earlier output is there.
 - [ ] Close it again and choose "Stop all". No `muxboard` process is left.
-- [ ] Open folder shows the system's folder picker.
+- [ ] Open project shows the system's folder picker, and the project opens as one tab.
 - [ ] Switch the system between light and dark: the window follows.
+
+**Folders and tabs**
+- [ ] Make a folder, name it, rename it. Drag a tab into it and out again. Collapse it. After a restart of the app all of it is as you left it.
+- [ ] Rename a tab. Right click it and choose "Name it after its session".
 
 **Terminal**
 - [ ] Select text and copy it, then paste it into another app. Paste something back.
@@ -24,13 +28,13 @@ Use a repo you can throw away for the worktree part.
 
 **Agents**
 - [ ] `muxboard hooks install claude --dry-run`, then without `--dry-run`. Start `claude` in a pane.
-- [ ] Give it something to do and switch to another workspace. Its row shows it working, then waiting, with its own words.
+- [ ] Give it something to do and switch to another tab. Its row takes the name of the session and shows it working, then waiting, with its own words.
 - [ ] Put the window behind another one. When the agent needs you, the desktop shows one notification. With `"notification_sound": true` it makes a sound.
 - [ ] Shift+Enter in the agent's prompt starts a new line.
 - [ ] The same with Codex. It asks you to approve the hooks with `/hooks` first.
 
 **Worktrees**
-- [ ] Make a worktree from the + beside a repo, starting Claude Code in it. Remove it again.
+- [ ] Make a worktree from the ⋯ beside a repo's folder, starting Claude Code in it. Close its tab, find it again with "Open worktree…", then remove it.
 
 **After an update**
 - [ ] With an older version's background process running, the new app offers to restart it.

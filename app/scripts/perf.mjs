@@ -94,7 +94,7 @@ await gate(async () => {
     await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
     const pane = await front();
     tool(pane, ["hook", "claude", "UserPromptSubmit"], { prompt: "x" });
-    await page.until("document.getAnimations().some((one) => one.playState === 'running')", "the spinner");
+    await page.until("document.querySelector('.spin')?.style.transform === 'rotate(90deg)'", "the spinner");
     await sleep(1000);
     const use = await cpuOver(8);
     console.log(`      daemon ${use.daemon.toFixed(2)}% of a core, page ${use.own.toFixed(2)}%`);

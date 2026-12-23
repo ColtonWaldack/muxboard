@@ -24,11 +24,11 @@ Closing the window can leave the background process and its terminals running. `
 |---|---|---|
 | Command palette | Ctrl+Shift+P | ⌘⇧P |
 | Next agent that needs you | Ctrl+Shift+J | ⌘J |
-| Open folder, new worktree | Ctrl+Shift+O, Ctrl+Shift+N | ⌘O, ⌘⇧N |
+| Open project, new worktree | Ctrl+Shift+O, Ctrl+Shift+N | ⌘O, ⌘⇧N |
 | New tab, next, previous | Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab | ⌘T, ⌃Tab, ⌃⇧Tab |
 | Split right, split down, close pane | Alt+Shift+=, Alt+Shift+-, Ctrl+Shift+W | ⌘D, ⌘⇧D, ⌘W |
 | Move between panes | Alt+arrows | ⌥⌘ arrows |
-| Workspace 1 to 9 | Ctrl+Alt+1 to 9 | ⌘1 to ⌘9 |
+| Tab 1 to 9, from the top of the sidebar | Ctrl+Alt+1 to 9 | ⌘1 to ⌘9 |
 | Copy, paste | Ctrl+C with text selected, Ctrl+V, or a right click | ⌘C, ⌘V |
 | Find, clear scrollback | Ctrl+Shift+F, Ctrl+Shift+K | ⌘F, ⌘K |
 | Larger, smaller, normal text | Ctrl+=, Ctrl+-, Ctrl+0 | ⌘=, ⌘-, ⌘0 |
@@ -46,6 +46,14 @@ cargo build
 cargo test
 ```
 
+## Folders and tabs
+
+The sidebar holds tabs, in folders. "New folder" makes one. Double-click a folder or a tab to rename it, or press F2 on it. Drag tabs and folders to where you want them. A right click, or the ⋯ beside a folder's name, has the rest. Deleting a folder keeps its tabs.
+
+"Open project" opens one tab. A tab of a git repo starts in a folder named after the repo, unless you opened it in a folder of your own.
+
+A tab without a name of yours is called what its agent calls the session. Until the agent has said, it is your first prompt, and without an agent the branch or the folder. `muxboard tab rename <name>` names a tab from inside it.
+
 ## Agents
 
 muxboard learns what an agent is doing from the agent's own hooks. Add them once per agent:
@@ -60,7 +68,7 @@ muxboard hooks install codex              # then approve them in Codex with /hoo
 
 ## Worktrees
 
-Open a folder that is a git repo and its worktrees are listed under it. The + beside the repo's name, or Ctrl+Shift+N (⌘⇧N), makes a new one in `<repo>.worktrees/`, from a new or an existing branch, and starts a shell, Claude Code or Codex in it. Closing a worktree's workspace offers to remove the worktree as well. Branches are never deleted.
+In a tab of a git repo, Ctrl+Shift+N (⌘⇧N) makes a new worktree in `<repo>.worktrees/`, from a new or an existing branch, and starts a shell, Claude Code or Codex in it. "Open worktree…", in the folder's menu and the command palette, lists the ones the repo already has. Closing the last tab of a worktree offers to remove the worktree as well. Branches are never deleted.
 
 ## Project commands
 

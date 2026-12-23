@@ -25,7 +25,11 @@ export type SidebarHooks = {
   renamed(): void;
 };
 
-const SPIN_MS = 1200;
+/** The spinner takes eight steps for a turn. */
+const STEP_MS = 150;
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+/** Comes from the clock, so that rebuilding a row does not make its spinner jump. */
+const angle = (): string => `rotate(${still.matches ? 0 : (Math.floor(Date.now() / STEP_MS) % 8) * 45}deg)`;
 /** A press that moves further than this is a drag, not a click. */
 const DRAG_PX = 4;
 /** A second click on the same thing within this time renames it. */
@@ -45,6 +49,7 @@ export class Sidebar {
   #drawn = "";
   #dragging = false;
   #renaming = false;
+  #turning = 0;
   // The browser does not see a double click here, because the first one redraws the list.
   #clicked = { what: "", at: 0 };
   /** A folder to name as soon as it shows up. */
@@ -102,6 +107,11 @@ export class Sidebar {
       const again = focused.tab ? `.ws[data-tab="${focused.tab}"]` : focused.id && `.folder[data-id="${focused.id}"]`;
       if (again) this.#list.querySelector<HTMLElement>(again)?.focus();
 
+      // A CSS animation costs half as much again, even in steps, for as long as an agent works.
+      clearInterval(this.#turning);
+      const spinners = this.#list.querySelectorAll<HTMLElement>(".spin");
+      if (spinners.length > 0) this.#turning = window.setInterval(() => spinners.forEach((one) => { one.style.transform = angle(); }), STEP_MS);
+
       const count = needCount(model);
       this.#foot.hidden = count === 0;
       this.#count.replaceChildren(h("span", { class: "dot" }), count === 1 ? "1 needs you" : `${count} need you`);
@@ -134,8 +144,7 @@ export class Sidebar {
         tool("New tab", "plus", () => this.#hooks.newTab(id))));
   }
 
-  // The spinner's phase comes from the clock, so rebuilding the row does not make it jump.
-  #spinner = (): HTMLElement => h("span", { class: "spin", style: `animation-delay:-${Date.now() % SPIN_MS}ms` });
+  #spinner = (): HTMLElement => h("span", { class: "spin", style: `transform:${angle()}` });
 
   #row(id: Id, on: boolean, row: Row): HTMLElement {
     return h("div", {

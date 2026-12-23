@@ -58,6 +58,12 @@ await gate(async () => {
   await check("an agent's hooks show it working, then asking, and the jump key goes there", async () => {
     hook(three, "UserPromptSubmit", { prompt: "go" });
     await page.until(`${row}.classList.contains("working") && ${row}.querySelector(".spin")`, "the spinner");
+    const motion = (value) => page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value }] });
+    const turned = `${row}.querySelector(".spin").style.transform`;
+    await motion("no-preference");
+    for (const at of ["rotate(90deg)", "rotate(180deg)"]) await page.until(`${turned} === "${at}"`, `the spinner at ${at}`);
+    await motion("reduce");
+    await page.until(`${turned} === "rotate(0deg)"`, "the spinner to stand still");
     hook(three, "PermissionRequest", { tool_name: "Bash", tool_input: { command: "npm test" } });
     await page.until(`${row}.classList.contains("needs") && ${row}.querySelector(".l2").textContent === "Allow Bash? npm test"`, "the question on the row");
     await page.until(`document.querySelector('[data-pane="${three}"].need .note').textContent.startsWith("Needs permission")`, "the ring");
