@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+interprocess = "2.4"
 muxboard-core = { path = "../core" }
 portable-pty = "0.9"
 serde_json = "1"

@@ -1,0 +1,95 @@
+//! Where muxboard keeps its files, and what its socket is called.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// The data folder. `MUXBOARD_DATA_DIR` overrides the platform default, which lets tests and
+/// side-by-side installs run separate daemons.
+pub fn data_dir() -> PathBuf {
+    resolve_data_dir(
+        std::env::var_os("MUXBOARD_DATA_DIR"),
+        std::env::var_os("APPDATA"),
+        std::env::var_os("HOME"),
+    )
+}
+
+fn resolve_data_dir(over: Option<OsString>, appdata: Option<OsString>, home: Option<OsString>) -> PathBuf {
+    if let Some(dir) = over.filter(|dir| !dir.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    let home = PathBuf::from(home.unwrap_or_default());
+    if cfg!(windows) {
+        PathBuf::from(appdata.unwrap_or_default()).join("muxboard")
+    } else if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/muxboard")
+    } else {
+        home.join(".local/share/muxboard")
+    }
+}
+
+/// The daemon's named pipe on Windows. It is derived from the data folder, so two data folders
+/// never share a daemon.
+pub fn pipe_name(data_dir: &Path) -> String {
+    format!("muxboard-{:016x}", fnv1a(data_dir.to_string_lossy().as_bytes()))
+}
+
+/// The daemon's socket file on Unix.
+pub fn socket_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("daemon.sock")
+}
+
+/// FNV-1a, 64 bit. Written out because the standard hasher is not stable between Rust versions,
+/// and the app and the daemon must agree on the pipe name.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os(s: &str) -> Option<OsString> {
+        Some(OsString::from(s))
+    }
+
+    #[test]
+    fn fnv1a_matches_published_test_vectors() {
+        assert_eq!(fnv1a(b""), 0xcbf29ce484222325);
+        assert_eq!(fnv1a(b"a"), 0xaf63dc4c8601ec8c);
+        assert_eq!(fnv1a(b"foobar"), 0x85944171f73967e8);
+    }
+
+    #[test]
+    fn the_override_wins_over_the_platform_default() {
+        let dir = resolve_data_dir(os("/tmp/mb-test"), os("C:/Users/x/AppData/Roaming"), os("/home/x"));
+        assert_eq!(dir, PathBuf::from("/tmp/mb-test"));
+    }
+
+    #[test]
+    fn an_empty_override_is_ignored() {
+        let dir = resolve_data_dir(os(""), os("C:/Users/x/AppData/Roaming"), os("/home/x"));
+        assert!(dir.ends_with("muxboard"), "got {dir:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_default_is_under_appdata() {
+        let dir = resolve_data_dir(None, os(r"C:\Users\x\AppData\Roaming"), None);
+        assert_eq!(dir, PathBuf::from(r"C:\Users\x\AppData\Roaming\muxboard"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_macos_default_is_under_application_support() {
+        let dir = resolve_data_dir(None, None, os("/Users/x"));
+        assert_eq!(dir, PathBuf::from("/Users/x/Library/Application Support/muxboard"));
+    }
+
+    #[test]
+    fn pipe_names_are_stable_and_differ_between_data_folders() {
+        let a = pipe_name(Path::new("/data/one"));
+        assert_eq!(a, pipe_name(Path::new("/data/one")));
+        assert_ne!(a, pipe_name(Path::new("/data/two")));
+        assert!(a.starts_with("muxboard-"), "got {a}");
+    }
+}
