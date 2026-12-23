@@ -1,3 +1,4 @@
 *.sh text eol=lf
 *.zsh text eol=lf
 *.bash text eol=lf
+*.cmd text eol=crlf

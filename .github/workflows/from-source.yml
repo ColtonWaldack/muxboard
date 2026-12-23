@@ -1,0 +1,42 @@
+# Runs the one-line build as someone would who has neither Rust nor Node.
+name: Build from source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Build with nothing but what a Mac comes with
+        run: |
+          mkdir "$RUNNER_TEMP/home"
+          env -i HOME="$RUNNER_TEMP/home" USER="$USER" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin sh -c '
+            ! command -v rustup && ! command -v node && ./build.sh --yes'
+          codesign --verify --deep --strict /Applications/muxboard.app
+          /Applications/muxboard.app/Contents/MacOS/muxboard --version
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      # The C++ build tools are on this machine already. Getting them is the one step not tried here.
+      - name: Build without Rust and Node
+        shell: cmd
+        run: |
+          set "PATH=%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\WindowsPowerShell\v1.0;%ProgramFiles%\Git\cmd"
+          set "CARGO_HOME=%RUNNER_TEMP%\cargo"
+          set "RUSTUP_HOME=%RUNNER_TEMP%\rustup"
+          where rustup && exit /b 1
+          where node && exit /b 1
+          call build.cmd -Yes || exit /b 1
+          dir target\release\bundle\nsis\*-setup.exe
+          target\release\muxboard.exe --version
