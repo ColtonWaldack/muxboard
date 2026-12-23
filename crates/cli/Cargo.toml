@@ -5,7 +5,6 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
 interprocess = "2.4"
 muxboard-core = { path = "../core" }
 portable-pty = "0.9"

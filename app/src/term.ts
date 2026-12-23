@@ -1,6 +1,5 @@
 // One terminal: an xterm.js instance attached to one pane for as long as the pane exists.
 
-import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { type ILink, type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -8,6 +7,7 @@ import { backend } from "./backend.ts";
 import { ask, notice } from "./dialogs.ts";
 import { h } from "./dom.ts";
 import { Find } from "./find.ts";
+import { type Size, textSize } from "./layout.ts";
 import { cleanPaste, findLinks, type Link } from "./links.ts";
 import type { Id } from "./model.ts";
 
@@ -58,6 +58,9 @@ const LINK_ROWS = 30;
 /** How long the size has to hold still before the program in the pane is told about it. */
 const RESIZE_SETTLE_MS = 40;
 const NUDGE_PAUSE_MS = 150;
+/** What xterm.js keeps free at the right for its scrollbar, if it has any scrollback. */
+const SCROLLBAR = 14;
+type WithDrawing = { _core: { _renderService: { clear(): void; dimensions: { css: { cell: Size } } } } };
 /** The daemon keeps 2 MB per pane. A replay near that size may have lost its beginning. */
 const REPLAY_MAYBE_CUT = 2 * 1024 * 1024 - 8192;
 
@@ -70,7 +73,6 @@ export class TermView {
 
   readonly #pane: Id;
   readonly #onFocus: () => void;
-  readonly #fit = new FitAddon();
   readonly #term: Terminal;
   readonly #observer: ResizeObserver;
   #webgl: WebglAddon | null = null;
@@ -100,7 +102,6 @@ export class TermView {
       minimumContrastRatio: 4.5,
       theme: prefersLight.matches ? LIGHT : DARK,
     });
-    this.#term.loadAddon(this.#fit);
     this.#term.onData((data) => {
       if (this.#replaying > 0) return;
       if (!this.exited) backend.write(pane, data);
@@ -351,8 +352,16 @@ export class TermView {
     this.host.title = target === null ? "" : `${mac ? "⌘" : "Ctrl+"}click to open ${target}`;
   }
 
+  /** Gives the terminal as many columns and rows as there is room for. */
   #refit(): void {
-    if (this.#shown && this.host.offsetWidth > 0 && this.host.offsetHeight > 0) this.#fit.fit();
+    const room = this.host.getBoundingClientRect();
+    if (!this.#shown || !room.width || !room.height) return;
+    // Not public, but xterm.js's own fit addon reads the size of a letter from here as well.
+    const { _core: { _renderService: drawing } } = this.#term as unknown as WithDrawing;
+    const size = textSize(room, drawing.dimensions.css.cell, this.#term.options.scrollback ? SCROLLBAR : 0);
+    if (!size || (size.cols === this.#term.cols && size.rows === this.#term.rows)) return;
+    drawing.clear();
+    this.#term.resize(size.cols, size.rows);
   }
 
   #sendSize(extraRows = 0): void {

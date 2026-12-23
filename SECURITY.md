@@ -34,6 +34,7 @@ Please report it privately, through **Security → Report a vulnerability** on G
 
 **Building and releasing**
 - Dependencies are checked against the RustSec and npm advisories before a release is made. The build steps it uses from others are pinned to exact versions.
+- Each release comes with the code of every package in it. The installers are built from exactly that download, with package downloads cut off, so nothing else can get in.
 - Each release is installed on a clean Windows and a clean Mac and watched for connections to other computers. There must be none.
 
 ## Managed Macs

@@ -4,8 +4,6 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open } from "@tauri-apps/plugin-dialog";
-import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { type Backend, Replies, type ServerMsg } from "./wire.ts";
 
 // Binary messages from the shell: one kind byte, a little-endian u32 pane id, then the bytes.
@@ -37,7 +35,8 @@ export const backend: Backend = {
   request: (request) => replies.send(request, (json) => invoke("request", { json })),
   tell: (request) => void invoke("request", { json: JSON.stringify({ id: 0, ...request }) }).catch(() => {}),
   write: (pane, data) => void invoke("write", { pane, data }).catch(() => {}),
-  pickFolder: () => open({ directory: true, title: "Open folder" }),
+  // The names of these two commands and of what goes with them are those of Tauri's own plugins.
+  pickFolder: () => invoke("plugin:dialog|open", { options: { directory: true, title: "Open folder" } }),
 
   openPath: (path, line) => invoke("open_path", { path, line }),
   openUrl: (url) => invoke("open_url", { url }),
@@ -52,10 +51,10 @@ export const backend: Backend = {
   running: () => invoke("daemon_running"),
   stopDaemon: () => invoke("stop_daemon"),
 
-  async notify(title, body, sound) {
-    const allowed = (await isPermissionGranted()) || (await requestPermission()) === "granted";
+  notify(title, body, sound) {
     // Without a sound named, both platforms show it silently.
-    if (allowed) sendNotification({ title, body, ...(sound && { sound: "Default" }) });
+    const options = { title, body, ...(sound && { sound: "Default" }) };
+    void invoke("plugin:notification|notify", { options }).catch(() => {});
   },
 
   onCloseRequested(ask) {

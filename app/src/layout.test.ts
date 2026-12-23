@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { layout, neighbour, setRatio } from "./layout.ts";
+import { layout, neighbour, setRatio, textSize } from "./layout.ts";
 import type { Tree } from "./model.ts";
 
 const leaf = (pane: number): Tree => ({ type: "leaf", pane });
@@ -48,4 +48,16 @@ test("a ratio is set by path and clamped like the daemon clamps it", () => {
   setRatio(copy, [1], 0.99);
   assert.equal(layout(copy).splits[1].ratio, 0.9);
   assert.equal(layout(copy).splits[0].ratio, 0.6);
+});
+
+test("a terminal gets as many columns and rows as there is room for", () => {
+  const cell = { width: 8, height: 16 };
+  assert.deepEqual(textSize({ width: 654, height: 330.5 }, cell, 14), { cols: 80, rows: 20 });
+  assert.deepEqual(textSize({ width: 653.9, height: 319.9 }, cell, 14), { cols: 79, rows: 19 });
+  assert.deepEqual(textSize({ width: 640, height: 320 }, cell, 0), { cols: 80, rows: 20 });
+});
+
+test("a terminal is never too small to use, and waits until the size of its text is known", () => {
+  assert.deepEqual(textSize({ width: 5, height: 3 }, { width: 8, height: 16 }, 14), { cols: 2, rows: 1 });
+  assert.equal(textSize({ width: 640, height: 320 }, { width: 0, height: 0 }, 14), null);
 });

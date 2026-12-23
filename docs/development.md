@@ -45,7 +45,9 @@ node scripts/demo.mjs ../docs/media # the README's recordings, needs ffmpeg
 ## Release
 
 1. Raise the version in `Cargo.toml`, `app/package.json` and `app/src-tauri/tauri.conf.json`.
-2. Push a tag such as `v0.1.0`. The [release workflow](../.github/workflows/release.yml) runs every check on Windows and macOS, builds both installers, installs each one, opens the window and watches the network, and makes a draft release.
+2. Push a tag such as `v0.1.0`. The [release workflow](../.github/workflows/release.yml) runs every check on Windows and macOS, packs the source download, builds both installers from it without getting anything else, installs each one, opens the window and watches the network, and makes a draft release.
 3. Read the draft, then publish it.
 
-`npm run bundle` makes the installer for the system you are on. On Windows it is in `target/release/bundle/nsis`, and the first run downloads the tool that builds it. With `npm run bundle -- --no-bundle` it leaves two programs in `target/release` instead, which work from any folder as long as they stay together.
+`node app/scripts/source.mjs <folder>` makes the source download from the last commit, on Linux. It names the tool Tauri builds the Windows installer with, which has to be updated along with Tauri.
+
+`npm run bundle` makes the installer for the system you are on. On Windows it is in `target/release/bundle/nsis`, and the first run downloads the tool that builds it into `target/.tauri`. With `npm run bundle -- --no-bundle` it leaves two programs in `target/release` instead, which work from any folder as long as they stay together.

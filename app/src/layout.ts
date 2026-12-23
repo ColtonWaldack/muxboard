@@ -53,6 +53,17 @@ export function neighbour(tree: Tree, pane: Id, side: Side): Id | null {
   return touching[0]?.pane ?? null;
 }
 
+export type Size = { width: number; height: number };
+
+/** How many columns and rows of text there is room for. Null while the size of a letter is not known. */
+export function textSize(room: Size, cell: Size, scrollbar: number): { cols: number; rows: number } | null {
+  if (!(cell.width > 0 && cell.height > 0)) return null;
+  return {
+    cols: Math.max(2, Math.floor((room.width - scrollbar) / cell.width)),
+    rows: Math.max(1, Math.floor(room.height / cell.height)),
+  };
+}
+
 export const clampRatio = (ratio: number): number => Math.min(0.9, Math.max(0.1, ratio));
 
 export function setRatio(tree: Tree, path: number[], ratio: number): void {

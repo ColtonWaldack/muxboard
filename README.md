@@ -229,6 +229,8 @@ git clone https://github.com/ColtonWaldack/muxboard.git; muxboard\build.cmd
 
 It asks before it gets what you don't have yet, builds muxboard, and installs it. What it may get is Rust, Node (into that folder only) and the compiler from Apple or Microsoft, which on Windows takes several GB. An app you built yourself usually opens without the warnings above.
 
+**With every package included:** `muxboard-<version>-source.zip` from the [latest release](https://github.com/ColtonWaldack/muxboard/releases/latest) also holds the code of everything muxboard is built from, about 235 MB. Unpack it and run `sh build.sh` on a Mac or `build.cmd` on Windows. With Rust, Node and the compiler in place, it builds without a connection. The installers in the release are built from this same file.
+
 [Development](docs/development.md) covers the tests and running it from source, and [Building on a Mac](docs/build-mac.md) the rest. The [design](docs/design.md) explains why things are the way they are.
 
 ## License

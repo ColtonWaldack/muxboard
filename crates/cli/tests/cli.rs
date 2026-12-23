@@ -143,6 +143,18 @@ fn without_a_pane_or_a_daemon_it_says_so() {
 }
 
 #[test]
+fn a_mistake_ends_with_code_2_and_says_where_help_is() {
+    let nowhere = std::env::temp_dir();
+    let output = muxboard(&nowhere, None, &["notify", "--pain", "3", "hi"], "");
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(said.contains("--pain") && said.contains("muxboard --help"), "got: {said}");
+    assert_eq!(muxboard(&nowhere, None, &[], "").status.code(), Some(2));
+    assert!(run_ok(&nowhere, &["--help"]).contains("muxboard <command>"));
+    assert_eq!(run_ok(&nowhere, &["--version"]).trim(), format!("muxboard {}", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
 fn hooks_report_an_agents_turn() {
     let (daemon, mut client, pane) = start();
     let hook = |event: &str, input: &str| {
