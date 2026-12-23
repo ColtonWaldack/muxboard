@@ -121,7 +121,7 @@ node scripts/shots.mjs out   # screenshots of a sample scene
 
 If an older standalone Rust is earlier on `PATH`, put `~/.cargo/bin` first so rustup's cargo is used.
 
-On Windows, `MUXBOARD_TEST_WSL=1` adds the tests that need a WSL distribution named Ubuntu.
+On Windows, `MUXBOARD_TEST_WSL=1` adds the tests that need a WSL distribution named Ubuntu. Run those by themselves with `cargo test wsl`: WSL is slow to answer while every other test is running.
 
 ## Run it while developing
 

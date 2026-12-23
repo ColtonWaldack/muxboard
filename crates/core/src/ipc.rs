@@ -39,7 +39,8 @@ impl Write for Half {
     }
 }
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Long, because git in a folder inside WSL can take this long on a busy machine.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn name(data_dir: &Path) -> io::Result<Name<'static>> {
     #[cfg(windows)]
