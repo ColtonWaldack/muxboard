@@ -14,7 +14,7 @@ npm ci
 npm run bundle
 ```
 
-On a Mac, follow `docs/build-mac.md`. On Windows this makes an installer in `target/release/bundle/nsis`; the first run downloads the tool that builds it. With `npm run bundle -- --no-bundle` it leaves two programs in `target/release` instead, `muxboard-app.exe` and `muxboard.exe`, which work from any folder as long as they stay together.
+On a Mac, follow `docs/build-mac.md`. On Windows this makes an installer in `target/release/bundle/nsis`; the first run downloads the tool that builds it. It installs for your account only and is not signed, so Windows may warn about an unknown publisher. Before uninstalling, run `muxboard hooks uninstall claude` (and `codex`) in a pane, or the agents go on calling a program that is gone. With `npm run bundle -- --no-bundle` it leaves two programs in `target/release` instead, `muxboard-app.exe` and `muxboard.exe`, which work from any folder as long as they stay together.
 
 Closing the window can leave the background process and its terminals running. `muxboard stop` ends both.
 
