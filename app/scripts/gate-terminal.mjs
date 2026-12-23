@@ -171,7 +171,7 @@ await gate(async () => {
   await check("a dropped file types its path into the pane it was dropped on", async () => {
     await page.press("alt+shift+=");
     await paneCount(2);
-    const other = await front();
+    const other = await page.until(`muxboard.front() !== ${pane} && muxboard.front()`, "the new pane in front");
     await shows(other, prompt, 30_000);
     const dropped = join(work, "src", "a.rs");
     const at = await page.middle(`[data-pane="${pane}"] .host`);

@@ -9,10 +9,7 @@
 A local-only alternative to [cmux](https://github.com/manaflow-ai/cmux) for macOS **and** Windows.<br />
 No account, no telemetry, no online calls.
 
-![macOS and Windows](https://img.shields.io/badge/macOS%20%7C%20Windows-2f6feb)
-![Works offline](https://img.shields.io/badge/works-offline-2ea043)
-![No telemetry](https://img.shields.io/badge/telemetry-none-2ea043)
-![Rust and Tauri 2](https://img.shields.io/badge/Rust-Tauri%202-b7410e)
+![macOS and Windows](https://img.shields.io/badge/macOS%20%7C%20Windows-2f6feb) ![Works offline](https://img.shields.io/badge/works-offline-2ea043) ![No telemetry](https://img.shields.io/badge/telemetry-none-2ea043) ![Rust and Tauri 2](https://img.shields.io/badge/Rust-Tauri%202-b7410e)
 
 **[Download](https://github.com/ColtonWaldack/muxboard/releases/latest)** · [Features](#features) · [Offline](#offline-by-design) · [Security](#security) · [Compared with cmux](#compared-with-cmux) · [Keys](#keys)
 
@@ -104,7 +101,7 @@ The idea comes from cmux. muxboard shares no code with it and is not affiliated 
 | Systems | macOS and Windows | macOS |
 | Shows which agent needs you | ✅ | ✅ |
 | Splits, vertical tabs, scripting | ✅ | ✅ |
-| Terminals keep running after you quit | ✅ always | With its optional tmux mode |
+| Terminals keep running after you quit | ✅ Built in | With its optional tmux mode |
 | Telemetry | None | On unless you switch it off |
 | Update checks | None | Automatic |
 | Built-in browser, SSH, cloud machines | No | ✅ |
