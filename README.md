@@ -224,4 +224,4 @@ npm run bundle
 
 [Development](docs/development.md) covers the tests and running it from source, and [Building on a Mac](docs/build-mac.md) the rest. The [design](docs/design.md) explains why things are the way they are.
 
-<sub>The recordings show the real interface with sample data.</sub>
+<sub>The recordings show the real interface with sample data. The licences of the open source software in muxboard come with the app, in `THIRD-PARTY-NOTICES.txt`.</sub>

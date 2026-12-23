@@ -60,7 +60,9 @@ const list = () => { try { return run(muxboard, "list"); } catch (error) { compl
 const data = windows ? join(process.env.APPDATA, "muxboard") : join(homedir(), "Library/Application Support/muxboard");
 const seen = new Set();
 try {
-  await until(() => /idle/.test(list()), "a terminal in the window", 60_000);
+  // Not too soon: a background process without terminals ends when its last visitor leaves.
+  await sleep(15_000);
+  await until(async () => /idle/.test(list()) || void (await sleep(2000)), "a terminal in the window", 45_000);
   console.log(`it runs:\n${list()}`);
   run(muxboard, "send", "--pane", /^\s+(\d+)/m.exec(list())[1], "--enter", "git --version");
   for (let n = 0; n < 30; n++) {

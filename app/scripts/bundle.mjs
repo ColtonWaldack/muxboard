@@ -29,5 +29,7 @@ if (process.argv.includes(universal)) {
   run("cargo", "build", "--release", "-p", "muxboard");
   copyFileSync(join(app, `../target/release/muxboard${ending}`), inBinaries(target));
 }
+// The licences of what is in the app ask to be passed on with it.
+run(process.execPath, join(app, "scripts/notices.mjs"), join(binaries, "THIRD-PARTY-NOTICES.txt"));
 run(process.execPath, join(app, "node_modules/@tauri-apps/cli/tauri.js"), "build",
   "--config", join(app, "src-tauri/tauri.bundle.json"), ...process.argv.slice(2));

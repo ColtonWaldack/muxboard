@@ -1,5 +1,6 @@
 {
   "bundle": {
-    "externalBin": ["binaries/muxboard"]
+    "externalBin": ["binaries/muxboard"],
+    "resources": { "binaries/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt" }
   }
 }
