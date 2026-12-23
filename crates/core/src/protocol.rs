@@ -1,7 +1,7 @@
 //! The wire format between the daemon and its clients (the app and the CLI).
 //!
 //! Frame: u32 little-endian payload length, one kind byte, payload.
-//! Control payloads are JSON. Output and input payloads are a u32 pane id then raw bytes.
+//! Control payloads are JSON. Output, input and replay payloads are a u32 pane id then raw bytes.
 
 use crate::model::{Dir, Id, Model};
 use serde::de::DeserializeOwned;
@@ -14,12 +14,16 @@ pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 const KIND_CONTROL: u8 = 1;
 const KIND_OUTPUT: u8 = 2;
 const KIND_INPUT: u8 = 3;
+const KIND_REPLAY: u8 = 4;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
     Control(String),
     Output { pane: Id, data: Vec<u8> },
     Input { pane: Id, data: Vec<u8> },
+    /// A pane's earlier output, sent once when a client attaches. It is separate from
+    /// `Output` because a terminal must not answer the queries inside it a second time.
+    Replay { pane: Id, data: Vec<u8> },
 }
 
 impl Frame {
@@ -41,6 +45,7 @@ pub fn write_frame(w: &mut impl Write, frame: &Frame) -> io::Result<()> {
         Frame::Control(json) => (KIND_CONTROL, None, json.as_bytes()),
         Frame::Output { pane, data } => (KIND_OUTPUT, Some(*pane), data),
         Frame::Input { pane, data } => (KIND_INPUT, Some(*pane), data),
+        Frame::Replay { pane, data } => (KIND_REPLAY, Some(*pane), data),
     };
     let len = data.len() + if pane.is_some() { 4 } else { 0 };
     if len > MAX_FRAME {
@@ -71,13 +76,17 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
         KIND_CONTROL => {
             String::from_utf8(payload).map(Frame::Control).map_err(|_| invalid("control frame is not UTF-8"))
         }
-        kind @ (KIND_OUTPUT | KIND_INPUT) => {
+        kind @ (KIND_OUTPUT | KIND_INPUT | KIND_REPLAY) => {
             if len < 4 {
                 return Err(invalid("frame too short for a pane id"));
             }
             let pane = Id::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
             let data = payload.split_off(4);
-            Ok(if kind == KIND_OUTPUT { Frame::Output { pane, data } } else { Frame::Input { pane, data } })
+            Ok(match kind {
+                KIND_OUTPUT => Frame::Output { pane, data },
+                KIND_INPUT => Frame::Input { pane, data },
+                _ => Frame::Replay { pane, data },
+            })
         }
         _ => Err(invalid("unknown frame kind")),
     }
@@ -87,6 +96,8 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     Hello { version: u32, client: String },
+    /// The client is about to close. The daemon answers with `ServerMsg::Bye` and nothing more.
+    Bye,
     Subscribe,
     Attach { pane: Id },
     Detach { pane: Id },
@@ -145,6 +156,8 @@ pub enum ServerMsg {
     },
     /// The whole model, sent to subscribers after any change.
     Model { model: Model },
+    /// The last frame a client receives after it said `Bye`.
+    Bye,
 }
 
 #[cfg(test)]
@@ -176,6 +189,12 @@ mod tests {
     #[test]
     fn output_frame_round_trips_with_binary_data() {
         let frame = Frame::Output { pane: 7, data: vec![0, 0x1b, b']', 0xff, b'\n'] };
+        assert_eq!(round_trip(frame.clone()), frame);
+    }
+
+    #[test]
+    fn replay_frame_round_trips() {
+        let frame = Frame::Replay { pane: 4, data: b"earlier output\r\n".to_vec() };
         assert_eq!(round_trip(frame.clone()), frame);
     }
 
@@ -257,6 +276,14 @@ mod tests {
     fn a_reply_omits_empty_fields() {
         let reply = ServerMsg::Reply { id: 7, ok: true, error: None, data: None };
         assert_eq!(Frame::control(&reply), Frame::Control(r#"{"type":"reply","id":7,"ok":true}"#.into()));
+    }
+
+    #[test]
+    fn a_model_snapshot_with_panes_survives_the_trip_to_a_client() {
+        let mut model = Model::default();
+        model.open_folder("/code/app", vec![]);
+        let sent = ServerMsg::Model { model };
+        assert_eq!(Frame::control(&sent).parse::<ServerMsg>(), Some(sent));
     }
 
     #[test]

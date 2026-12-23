@@ -2,37 +2,60 @@
 //! every other thread only sends it messages.
 
 mod clients;
+mod ptys;
 
 use muxboard_core::ipc::{self, Client};
+use muxboard_core::model::{Id, Model};
 use muxboard_core::paths;
 use muxboard_core::protocol::{Envelope, Frame, Request, ServerMsg, PROTOCOL_VERSION};
+use ptys::{Pty, Ring, REPLAY_BYTES};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::time::{Duration, Instant};
 
 /// How long a daemon with nothing to do waits for its first client before giving up.
 const STARTUP_GRACE: Duration = Duration::from_secs(30);
+/// Model snapshots go out at most this often.
+const PUSH_INTERVAL: Duration = Duration::from_millis(16);
+const IDLE_TICK: Duration = Duration::from_millis(250);
 
 pub enum Msg {
     Connected { client: u64, out: SyncSender<Frame> },
     Frame { client: u64, frame: Frame },
     Gone { client: u64 },
+    Output { pane: Id, data: Vec<u8> },
+    Exited { pane: Id, code: i32 },
 }
 
 struct ClientState {
     out: SyncSender<Frame>,
     hello: bool,
+    subscribed: bool,
+    attached: HashSet<Id>,
+}
+
+/// What the daemon keeps for a pane beyond the model: its replay buffer and, while the
+/// process is alive, its pty.
+struct PaneRt {
+    ring: Ring,
+    pty: Option<Pty>,
 }
 
 struct Daemon {
     #[allow(dead_code)]
     dir: PathBuf,
+    model: Model,
+    panes: HashMap<Id, PaneRt>,
     clients: HashMap<u64, ClientState>,
+    events: Sender<Msg>,
     started: Instant,
     had_client: bool,
+    stopping: bool,
+    model_dirty: bool,
+    last_push: Instant,
 }
 
 type Answer = Result<Option<Value>, String>;
@@ -47,9 +70,20 @@ pub fn run() -> io::Result<()> {
     #[cfg(unix)]
     let _ = std::fs::remove_file(paths::socket_path(&dir));
     let listener = ipc::listen(&dir)?;
-    let (tx, rx) = mpsc::channel();
-    clients::accept_loop(listener, tx);
-    let daemon = Daemon { dir, clients: HashMap::new(), started: Instant::now(), had_client: false };
+    let (events, rx) = mpsc::channel();
+    clients::accept_loop(listener, events.clone());
+    let daemon = Daemon {
+        dir,
+        model: Model::default(),
+        panes: HashMap::new(),
+        clients: HashMap::new(),
+        events,
+        started: Instant::now(),
+        had_client: false,
+        stopping: false,
+        model_dirty: false,
+        last_push: Instant::now(),
+    };
     daemon.run(rx);
     Ok(())
 }
@@ -65,16 +99,34 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
+/// The folder to start a pane in: the one asked for if it still exists, else the home folder.
+fn usable_dir(wanted: &str) -> PathBuf {
+    let wanted = PathBuf::from(wanted);
+    if wanted.is_dir() {
+        return wanted;
+    }
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    home.map(PathBuf::from).filter(|dir| dir.is_dir()).unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|window| window == needle)
+}
+
 impl Daemon {
     fn run(mut self, rx: Receiver<Msg>) {
-        loop {
-            match rx.recv_timeout(Duration::from_millis(250)) {
+        while !self.stopping && !self.should_exit() {
+            let wait = match self.model_dirty {
+                true => PUSH_INTERVAL.saturating_sub(self.last_push.elapsed()),
+                false => IDLE_TICK,
+            };
+            match rx.recv_timeout(wait) {
                 Ok(msg) => self.handle(msg),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if self.should_exit() {
-                return;
+            if self.model_dirty && self.last_push.elapsed() >= PUSH_INTERVAL {
+                self.push_model();
             }
         }
     }
@@ -82,47 +134,230 @@ impl Daemon {
     /// True once nothing is running and nobody is connected. A connection that never said
     /// hello (such as another daemon checking whether this one is alive) does not count.
     fn should_exit(&self) -> bool {
-        let idle = !self.clients.values().any(|c| c.hello);
-        idle && (self.had_client || self.started.elapsed() > STARTUP_GRACE)
+        let running = self.panes.values().any(|pane| pane.pty.is_some());
+        let connected = self.clients.values().any(|client| client.hello);
+        !running && !connected && (self.had_client || self.started.elapsed() > STARTUP_GRACE)
     }
 
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Connected { client, out } => {
-                self.clients.insert(client, ClientState { out, hello: false });
+                let state = ClientState { out, hello: false, subscribed: false, attached: HashSet::new() };
+                self.clients.insert(client, state);
             }
             Msg::Gone { client } => {
                 self.clients.remove(&client);
             }
             Msg::Frame { client, frame } => match frame {
                 Frame::Control(_) => match frame.parse::<Envelope>() {
+                    // The client closes its end once it reads this, which arrives here as `Gone`.
+                    Some(Envelope { request: Request::Bye, .. }) => {
+                        self.send(client, Frame::control(&ServerMsg::Bye));
+                    }
                     Some(Envelope { id, request }) => {
                         let answer = self.request(client, request);
                         self.reply(client, id, answer);
                     }
                     None => self.drop_client(client),
                 },
-                Frame::Input { .. } | Frame::Output { .. } => {}
+                Frame::Input { pane, data } => {
+                    let allowed = self.clients.get(&client).is_some_and(|c| c.hello);
+                    if let Some(pty) = self.panes.get(&pane).and_then(|p| p.pty.as_ref()).filter(|_| allowed) {
+                        pty.write(data);
+                    }
+                }
+                Frame::Output { .. } | Frame::Replay { .. } => {}
             },
+            Msg::Output { pane, data } => self.output(pane, data),
+            Msg::Exited { pane, code } => {
+                if let Some(rt) = self.panes.get_mut(&pane) {
+                    rt.pty = None;
+                }
+                if let Some(pane) = self.model.panes.get_mut(&pane) {
+                    pane.exit_code = Some(code);
+                    self.model_dirty = true;
+                }
+            }
         }
     }
 
     fn request(&mut self, client: u64, request: Request) -> Answer {
-        let Some(state) = self.clients.get_mut(&client) else { return Err("unknown client".into()) };
-        if let Request::Hello { version, .. } = request {
-            if version != PROTOCOL_VERSION {
-                return Err(format!(
-                    "protocol version mismatch: the daemon speaks {PROTOCOL_VERSION}, the client {version}"
-                ));
+        let hello = self.clients.get(&client).ok_or("unknown client")?.hello;
+        match request {
+            Request::Hello { version, .. } => {
+                if version != PROTOCOL_VERSION {
+                    return Err(format!(
+                        "protocol version mismatch: the daemon speaks {PROTOCOL_VERSION}, the client {version}"
+                    ));
+                }
+                self.clients.get_mut(&client).ok_or("unknown client")?.hello = true;
+                self.had_client = true;
+                Ok(Some(json!({ "version": PROTOCOL_VERSION })))
             }
-            state.hello = true;
-            self.had_client = true;
-            return Ok(Some(json!({ "version": PROTOCOL_VERSION })));
+            _ if !hello => Err("say hello first".into()),
+            Request::Bye => Ok(None), // answered in `handle`, before this is reached
+            Request::Subscribe => {
+                self.clients.get_mut(&client).ok_or("unknown client")?.subscribed = true;
+                let snapshot = self.model_frame();
+                self.send(client, snapshot);
+                Ok(None)
+            }
+            Request::Attach { pane } => {
+                let replay = self.panes.get(&pane).ok_or("no such pane")?.ring.snapshot();
+                self.clients.get_mut(&client).ok_or("unknown client")?.attached.insert(pane);
+                if !replay.is_empty() {
+                    self.send(client, Frame::Replay { pane, data: replay });
+                }
+                Ok(None)
+            }
+            Request::Detach { pane } => {
+                self.clients.get_mut(&client).ok_or("unknown client")?.attached.remove(&pane);
+                Ok(None)
+            }
+            Request::StopAll => {
+                self.stopping = true;
+                Ok(None)
+            }
+            Request::OpenFolder { path, command } => {
+                let workspace = self.model.open_folder(&path, command);
+                let pane = self
+                    .model
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == workspace)
+                    .and_then(|w| w.tabs.iter().find(|t| t.id == w.active_tab))
+                    .map(|t| t.focused_pane);
+                self.changed();
+                Ok(Some(json!({ "workspace": workspace, "pane": pane })))
+            }
+            Request::CloseWorkspace { workspace } => {
+                self.model.close_workspace(workspace);
+                self.changed();
+                Ok(None)
+            }
+            Request::MoveWorkspace { workspace, index } => {
+                let moved = self.model.move_workspace(workspace, index);
+                self.done(moved, "no such workspace")
+            }
+            Request::NewTab { workspace, name, command } => {
+                let pane = self.model.new_tab(workspace, name, command).ok_or("no such workspace")?;
+                self.changed();
+                Ok(Some(json!({ "pane": pane })))
+            }
+            Request::CloseTab { tab } => {
+                self.model.close_tab(tab);
+                self.changed();
+                Ok(None)
+            }
+            Request::RenameTab { tab, name } => {
+                let renamed = self.model.rename_tab(tab, &name);
+                self.done(renamed, "no such tab")
+            }
+            Request::Split { pane, dir, command } => {
+                let new = self.model.split(pane, dir, command).ok_or("no such pane")?;
+                self.changed();
+                Ok(Some(json!({ "pane": new })))
+            }
+            Request::ClosePane { pane } => {
+                self.model.close_pane(pane);
+                self.changed();
+                Ok(None)
+            }
+            Request::RestartPane { pane } => {
+                let rt = self.panes.remove(&pane).ok_or("no such pane")?;
+                if rt.pty.is_some() {
+                    self.panes.insert(pane, rt);
+                    return Err("the pane is still running".into());
+                }
+                self.start(pane, rt.ring);
+                self.model_dirty = true;
+                Ok(None)
+            }
+            Request::SetRatio { tab, path, ratio } => {
+                let set = self.model.set_ratio(tab, &path, ratio);
+                self.done(set, "no split at that path")
+            }
+            Request::Resize { pane, cols, rows } => {
+                if let Some(pty) = self.panes.get(&pane).and_then(|p| p.pty.as_ref()) {
+                    pty.resize(cols, rows);
+                }
+                Ok(None)
+            }
+            Request::Focus { .. } => Ok(None),
         }
-        if !state.hello {
-            return Err("say hello first".into());
+    }
+
+    /// Finishes a request that changes the model without adding or removing panes.
+    fn done(&mut self, happened: bool, otherwise: &str) -> Answer {
+        if !happened {
+            return Err(otherwise.to_string());
         }
-        Err("not supported yet".into())
+        self.model_dirty = true;
+        Ok(None)
+    }
+
+    /// Call after the set of panes may have changed: starts new ones and ends removed ones.
+    fn changed(&mut self) {
+        self.panes.retain(|pane, _| self.model.panes.contains_key(pane));
+        let new: Vec<Id> = self.model.panes.keys().filter(|pane| !self.panes.contains_key(pane)).copied().collect();
+        for pane in new {
+            self.start(pane, Ring::new(REPLAY_BYTES));
+        }
+        self.model_dirty = true;
+    }
+
+    /// Starts the process for a pane that is in the model. A failure is written into the pane.
+    fn start(&mut self, pane: Id, ring: Ring) {
+        let Some((workspace, _)) = self.model.locate(pane) else { return };
+        let Some(spec) = self.model.panes.get_mut(&pane) else { return };
+        let mut env = vec![("MUXBOARD_PANE", pane.to_string()), ("MUXBOARD_WORKSPACE", workspace.to_string())];
+        if cfg!(unix) {
+            env.push(("TERM", "xterm-256color".to_string()));
+            env.push(("COLORTERM", "truecolor".to_string()));
+        }
+        let started = Pty::spawn(pane, &spec.command, &usable_dir(&spec.cwd), &env, self.events.clone());
+        spec.exit_code = started.as_ref().err().map(|_| -1);
+        let (pty, failure) = match started {
+            Ok(pty) => (Some(pty), None),
+            Err(why) => (None, Some(format!("muxboard: {why}\r\n"))),
+        };
+        self.panes.insert(pane, PaneRt { ring, pty });
+        if let Some(text) = failure {
+            self.output(pane, text.into_bytes());
+        }
+    }
+
+    /// Records a pane's output and passes it to every client attached to that pane.
+    fn output(&mut self, pane: Id, data: Vec<u8>) {
+        let Some(rt) = self.panes.get_mut(&pane) else { return };
+        rt.ring.push(&data);
+        let watchers: Vec<u64> =
+            self.clients.iter().filter(|(_, c)| c.attached.contains(&pane)).map(|(id, _)| *id).collect();
+        if watchers.is_empty() {
+            // ConPTY asks for the cursor position when a pane starts and waits for the answer.
+            // With no app attached there is no terminal to give it, so answer here.
+            if let Some(pty) = rt.pty.as_ref().filter(|_| contains(&data, b"\x1b[6n")) {
+                pty.write(b"\x1b[1;1R".to_vec());
+            }
+            return;
+        }
+        for client in watchers {
+            self.send(client, Frame::Output { pane, data: data.clone() });
+        }
+    }
+
+    fn model_frame(&self) -> Frame {
+        Frame::Control(json!({ "type": "model", "model": &self.model }).to_string())
+    }
+
+    fn push_model(&mut self) {
+        self.model_dirty = false;
+        self.last_push = Instant::now();
+        let snapshot = self.model_frame();
+        let subscribers: Vec<u64> = self.clients.iter().filter(|(_, c)| c.subscribed).map(|(id, _)| *id).collect();
+        for client in subscribers {
+            self.send(client, snapshot.clone());
+        }
     }
 
     fn reply(&mut self, client: u64, id: u64, answer: Answer) {

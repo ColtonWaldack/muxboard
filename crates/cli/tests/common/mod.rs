@@ -65,6 +65,11 @@ impl TestDaemon {
         Client::connect(&self.dir, "test").expect("connect and say hello")
     }
 
+    /// Waits for the daemon to exit by itself. None if it is still running after `timeout`.
+    pub fn wait_exit(&mut self, timeout: Duration) -> Option<std::process::ExitStatus> {
+        wait_exit(&mut self.child, timeout)
+    }
+
     /// Stops the daemon but keeps its data folder. Returns the folder.
     pub fn stop_keeping_data(mut self) -> PathBuf {
         let _ = self.child.kill();
@@ -83,13 +88,17 @@ impl Drop for TestDaemon {
     }
 }
 
-/// Reads output frames for `pane` until the collected bytes contain `needle`.
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Reads output and replay frames for `pane` until the collected bytes contain `needle`.
 /// Returns everything collected. Panics after `timeout`.
 pub fn read_until(client: &mut Client, pane: Id, needle: &[u8], timeout: Duration) -> Vec<u8> {
     let deadline = Instant::now() + timeout;
     let mut seen = Vec::new();
     loop {
-        if seen.windows(needle.len()).any(|w| w == needle) {
+        if contains(&seen, needle) {
             return seen;
         }
         let left = deadline.saturating_duration_since(Instant::now());
@@ -99,12 +108,38 @@ pub fn read_until(client: &mut Client, pane: Id, needle: &[u8], timeout: Duratio
             String::from_utf8_lossy(needle),
             String::from_utf8_lossy(&seen)
         );
-        if let Some(Frame::Output { pane: from, data }) = client.recv(left) {
-            if from == pane {
+        match client.recv(left) {
+            Some(Frame::Output { pane: from, data }) if from == pane => {
+                // A real terminal answers a live cursor-position query, and ConPTY waits for
+                // that answer when a pane starts. Queries inside a replay are never answered.
+                if contains(&data, b"\x1b[6n") {
+                    client.send(&Frame::Input { pane, data: b"\x1b[1;1R".to_vec() }).expect("answer the query");
+                }
                 seen.extend(data);
             }
+            Some(Frame::Replay { pane: from, data }) if from == pane => seen.extend(data),
+            _ => {}
         }
     }
+}
+
+/// Attaches to a pane and waits until its shell shows a prompt.
+pub fn attach_ready(client: &mut Client, pane: Id) {
+    client.request(Request::Attach { pane }).expect("send").expect("attach");
+    wait_ready(client, pane);
+}
+
+/// Waits until the shell in an attached pane shows a prompt.
+pub fn wait_ready(client: &mut Client, pane: Id) {
+    let prompt: &[u8] = if cfg!(windows) { b"> " } else { b"$ " };
+    read_until(client, pane, prompt, Duration::from_secs(30));
+}
+
+/// Opens a folder with a plain shell, attaches, and waits for the prompt. Returns the pane id.
+pub fn attached_shell(client: &mut Client, dir: &Path) -> Id {
+    let pane = open_shell(client, dir);
+    attach_ready(client, pane);
+    pane
 }
 
 /// A shell that starts fast and prints no banner, as the command for a test pane.

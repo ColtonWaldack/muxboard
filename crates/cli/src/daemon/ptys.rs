@@ -1,0 +1,187 @@
+//! Pseudo-terminals: spawning a pane's process, its I/O threads, and its replay buffer.
+
+use super::Msg;
+use muxboard_core::model::Id;
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::mpsc::{self, Sender};
+use std::thread;
+
+/// How much output each pane keeps for replay.
+pub const REPLAY_BYTES: usize = 2 * 1024 * 1024;
+
+/// How far past a cut to look for the end of the line it landed in.
+const LINE_SCAN: usize = 4096;
+
+/// The most recent output of a pane, replayed when an app attaches.
+pub struct Ring {
+    buf: VecDeque<u8>,
+    cap: usize,
+}
+
+impl Ring {
+    pub fn new(cap: usize) -> Ring {
+        Ring { buf: VecDeque::new(), cap }
+    }
+
+    pub fn push(&mut self, data: &[u8]) {
+        self.buf.extend(data);
+        let excess = self.buf.len().saturating_sub(self.cap);
+        if excess == 0 {
+            return;
+        }
+        // A cut is only aligned to a line end, not to an escape sequence. A replay can
+        // still start mid-sequence on a very long line; a headless terminal in the daemon would
+        // fix that properly.
+        let cut_inside_a_line = self.buf[excess - 1] != b'\n';
+        self.buf.drain(..excess);
+        if cut_inside_a_line {
+            if let Some(end) = self.buf.iter().take(LINE_SCAN).position(|byte| *byte == b'\n') {
+                self.buf.drain(..=end);
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> Vec<u8> {
+        self.buf.iter().copied().collect()
+    }
+}
+
+/// A running process in a pseudo-terminal. Dropping it ends the process.
+pub struct Pty {
+    // Both are Some until drop, which has to release them in a set order.
+    master: Option<Box<dyn MasterPty + Send>>,
+    input: Option<Sender<Vec<u8>>>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+}
+
+impl Pty {
+    /// Starts `command` (or the default shell when it is empty) and three threads: one sends
+    /// its output to the daemon, one reports its exit, and one writes what is typed, so that
+    /// a process that stops reading can never stall the daemon.
+    pub fn spawn(
+        pane: Id,
+        command: &[String],
+        cwd: &Path,
+        env: &[(&str, String)],
+        events: Sender<Msg>,
+    ) -> Result<Pty, String> {
+        let argv = if command.is_empty() { default_shell() } else { command.to_vec() };
+        let size = PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 };
+        let pair = native_pty_system().openpty(size).map_err(|err| err.to_string())?;
+        let mut builder = CommandBuilder::new(&argv[0]);
+        builder.args(&argv[1..]);
+        builder.cwd(cwd);
+        for (key, value) in env {
+            builder.env(key, value);
+        }
+        let mut child =
+            pair.slave.spawn_command(builder).map_err(|err| format!("could not start {}: {err}", argv[0]))?;
+        drop(pair.slave);
+        let killer = child.clone_killer();
+        let mut reader = pair.master.try_clone_reader().map_err(|err| err.to_string())?;
+        let mut writer = pair.master.take_writer().map_err(|err| err.to_string())?;
+
+        let output = events.clone();
+        thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || output.send(Msg::Output { pane, data: buf[..n].to_vec() }).is_err() {
+                    break;
+                }
+            }
+        });
+        thread::spawn(move || {
+            let code = child.wait().map(|status| status.exit_code() as i32).unwrap_or(-1);
+            let _ = events.send(Msg::Exited { pane, code });
+        });
+        let (input, typed) = mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || {
+            while let Ok(data) = typed.recv() {
+                if writer.write_all(&data).and_then(|()| writer.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Pty { master: Some(pair.master), input: Some(input), killer })
+    }
+
+    pub fn write(&self, data: Vec<u8>) {
+        if let Some(input) = &self.input {
+            let _ = input.send(data);
+        }
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        if let Some(master) = &self.master {
+            let _ = master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+        }
+    }
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        let _ = self.killer.kill();
+        // Closing the input ends the writer thread. The console host may be waiting on input,
+        // so this goes first.
+        self.input = None;
+        // Closing a Windows pseudo-console can block until its host process lets go. That must
+        // never happen on the daemon's thread, so it is handed to a thread of its own.
+        if let Some(master) = self.master.take() {
+            thread::spawn(move || drop(master));
+        }
+    }
+}
+
+fn default_shell() -> Vec<String> {
+    if cfg!(windows) {
+        let on_path = |exe: &str| {
+            std::env::var_os("PATH")
+                .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(exe).is_file()))
+        };
+        vec![if on_path("pwsh.exe") { "pwsh.exe" } else { "powershell.exe" }.to_string()]
+    } else {
+        vec![std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string()), "-l".to_string()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ring(cap: usize, chunks: &[&str]) -> String {
+        let mut ring = Ring::new(cap);
+        for chunk in chunks {
+            ring.push(chunk.as_bytes());
+        }
+        String::from_utf8(ring.snapshot()).unwrap()
+    }
+
+    #[test]
+    fn keeps_everything_while_under_the_cap() {
+        assert_eq!(ring(100, &["abc", "def"]), "abcdef");
+    }
+
+    #[test]
+    fn drops_the_oldest_bytes_once_over_the_cap() {
+        assert_eq!(ring(4, &["abc", "def"]), "cdef");
+    }
+
+    #[test]
+    fn a_cut_inside_a_line_also_drops_the_rest_of_that_line() {
+        // Replaying half a line could start in the middle of an escape sequence.
+        assert_eq!(ring(8, &["aaaa\nbbbb\ncc"]), "bbbb\ncc");
+    }
+
+    #[test]
+    fn a_cut_at_a_line_end_keeps_the_next_line_whole() {
+        assert_eq!(ring(7, &["aaaa\nbbbb\ncc"]), "bbbb\ncc");
+    }
+
+    #[test]
+    fn a_single_chunk_larger_than_the_cap_keeps_its_tail() {
+        assert_eq!(ring(3, &["abcdefgh"]), "fgh");
+    }
+}

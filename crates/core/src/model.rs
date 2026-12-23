@@ -87,8 +87,26 @@ pub struct Repo {
 pub struct Model {
     pub repos: Vec<Repo>,
     pub workspaces: Vec<Workspace>,
+    #[serde(with = "panes_as_list")]
     pub panes: BTreeMap<Id, Pane>,
     pub next_id: Id,
+}
+
+/// Panes travel as a list. A JSON object keyed by number does not survive the buffering serde
+/// does for tagged enums, which every protocol message goes through.
+mod panes_as_list {
+    use super::{Id, Pane};
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<S: Serializer>(panes: &BTreeMap<Id, Pane>, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(panes.values())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<Id, Pane>, D::Error> {
+        let panes = Vec::<Pane>::deserialize(deserializer)?;
+        Ok(panes.into_iter().map(|pane| (pane.id, pane)).collect())
+    }
 }
 
 impl Node {

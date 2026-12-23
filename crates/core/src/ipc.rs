@@ -73,6 +73,14 @@ pub fn listen(data_dir: &Path) -> io::Result<Listener> {
     options.create_sync()
 }
 
+impl Drop for Client {
+    /// Says goodbye. The reader thread is blocked in a read and holds the connection open, and
+    /// named pipes have no read timeout, so the daemon's answer is what wakes it up to close.
+    fn drop(&mut self) {
+        let _ = self.send(&Frame::control(&Envelope { id: 0, request: Request::Bye }));
+    }
+}
+
 /// A connection to the daemon. A background thread reads frames so that waits can time out.
 pub struct Client {
     writer: Half,
@@ -88,9 +96,11 @@ impl Client {
         let (reader, writer) = Half::pair(stream);
         let (tx, frames) = mpsc::channel();
         std::thread::spawn(move || {
+            let goodbye = Frame::control(&ServerMsg::Bye);
             let mut reader = BufReader::new(reader);
             while let Ok(frame) = read_frame(&mut reader) {
-                if tx.send(frame).is_err() {
+                // The daemon's goodbye ends this thread, which lets the connection close.
+                if frame == goodbye || tx.send(frame).is_err() {
                     break;
                 }
             }
