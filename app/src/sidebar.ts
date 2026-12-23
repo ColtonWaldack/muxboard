@@ -242,7 +242,7 @@ export class Sidebar {
       this.#list.querySelector(".into")?.classList.remove("into");
       into?.classList.add("into");
       this.#drop.hidden = into !== null;
-      this.#drop.classList.toggle("in", row !== null && at.folder !== null);
+      this.#drop.classList.toggle("nested", row !== null && at.folder !== null);
       this.#drop.style.top = `${at.y - this.#list.getBoundingClientRect().top + this.#list.scrollTop - 1}px`;
     };
     const stop = (event: PointerEvent) => {

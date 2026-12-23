@@ -75,7 +75,7 @@ kbd {
 .ws.on { background: var(--sel); }
 .moving { opacity: .5; }
 .drop { position: absolute; left: 10px; right: 10px; height: 2px; border-radius: 1px; background: var(--t1); pointer-events: none; }
-.drop.in { left: 24px; }
+.drop.nested { left: 24px; }
 .l1 { display: flex; align-items: center; gap: 7px; min-height: 18px; }
 .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ws.on .name { font-weight: 500; }

@@ -53,13 +53,13 @@ jobs:
       - run: npm run bundle -- ${{ matrix.bundle }}
       - name: Install it, open the window and watch the network
         run: node scripts/try-installer.mjs "$RUNNER_TEMP/tried"
+      - if: failure()
+        run: mkdir -p "$RUNNER_TEMP/tried" && cp "$(node -p 'os.tmpdir()')"/mb-gate-failure-*.png "$RUNNER_TEMP/tried/" || true
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tried-${{ matrix.name }}
-          path: |
-            ${{ runner.temp }}/tried
-            ${{ runner.temp }}/mb-gate-failure-*.png
+          path: ${{ runner.temp }}/tried
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

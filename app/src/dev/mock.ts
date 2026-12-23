@@ -1,8 +1,10 @@
-// The scene from the mockups, for looking at the interface without a daemon. Requests are
-// accepted and ignored, apart from attaching to a pane, which prints that pane's text.
+// The scene from the mockups, for looking at the interface without a daemon. Folders and tabs can
+// be arranged. Other requests are accepted and ignored, apart from attaching to a pane, which
+// prints that pane's text. `scripts/demo.mjs` changes the scene through `window.scene`.
 // Options in the page address: &platform=macos|windows, and &old for a background process of another version
 
 import type { Folder, Id, Model, Pane, PaneState, Tab, Tree, Workspace } from "../model.ts";
+import { leaves } from "../status.ts";
 import { type Backend, DEFAULT_CONFIG, type Handlers } from "../wire.ts";
 import { browserWindow } from "./window.ts";
 
@@ -144,6 +146,27 @@ const answers: Record<string, unknown> = {
 };
 
 let handlers: Handlers | null = null;
+const show = (): void => handlers?.onModel(structuredClone(model));
+const print = (id: Id, data: string): void => handlers?.onOutput(id, new TextEncoder().encode(data), false);
+Object.assign(window, { scene: { model, answers, text, pane, tab, leaf, workspace, show, print } });
+
+const folderOf = (id: unknown): Folder => model.folders.find((one) => one.id === id)!;
+const tabOf = (id: unknown): Tab => model.workspaces.flatMap((w) => w.tabs).find((one) => one.id === id)!;
+/** What the daemon would do with the requests that arrange the sidebar. */
+const changes: Record<string, (request: Record<string, unknown>) => unknown> = {
+  new_folder({ name }) {
+    const made = folder(String(name), null, []);
+    model.folders.unshift(made);
+    return { folder: made.id };
+  },
+  rename_folder: ({ folder, name }) => void (folderOf(folder).name = String(name)),
+  collapse_folder: ({ folder, collapsed }) => void (folderOf(folder).collapsed = Boolean(collapsed)),
+  rename_tab: ({ tab, name }) => void (tabOf(tab).name = String(name)),
+  move_tab({ tab, folder, index }) {
+    for (const list of [model.loose, ...model.folders.map((one) => one.tabs)]) if (list.includes(tab as Id)) list.splice(list.indexOf(tab as Id), 1);
+    (folder === null ? model.loose : folderOf(folder).tabs).splice(Number(index), 0, tab as Id);
+  },
+};
 
 export const backend: Backend = {
   ...browserWindow,
@@ -153,14 +176,20 @@ export const backend: Backend = {
     handlers = h;
   },
   async request<T>(request: { type: string } & Record<string, unknown>) {
-    if (request.type === "subscribe") handlers?.onModel(structuredClone(model));
+    const answer = changes[request.type]?.(request);
+    if (request.type === "subscribe" || request.type in changes) show();
+    if (answer !== undefined) return answer as T;
     if (request.type === "attach") {
       const id = request.pane as Id;
       handlers?.onOutput(id, new TextEncoder().encode((text[id] ?? [`${dim("$")} `]).join("\r\n")), false);
     }
     return answers[request.type] as T;
   },
-  tell() {},
+  tell(request: { type: string } & Record<string, unknown>) {
+    // Which pane has the keyboard is all that is kept.
+    const at = request.type === "focus" && model.workspaces.flatMap((w) => w.tabs).find((one) => leaves(one.layout).includes(request.pane as Id));
+    if (at) at.focused_pane = request.pane as Id;
+  },
   write() {},
 };
 if (!localStorage.getItem("tab")) localStorage.setItem("tab", String(csv.id));

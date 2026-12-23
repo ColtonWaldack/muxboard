@@ -61,8 +61,9 @@ fn inside_a_pane_the_command_is_on_the_path_and_knows_its_pane() {
     ok(&mut client, Request::Subscribe);
     let enter = if cfg!(windows) { "\r" } else { "\n" };
     type_into(&mut client, pane, &format!("muxboard notify from inside; muxboard status set build ok{enter}"));
-    model_where(&mut client, |m| needs(m, pane, NeedKind::Done, "from inside"));
-    model_where(&mut client, |m| m.workspaces[0].tabs[0].statuses.get("build").map(String::as_str) == Some("ok"));
+    // In one go, as both can arrive in the same snapshot.
+    let built = |m: &Model| m.workspaces[0].tabs[0].statuses.get("build").map(String::as_str) == Some("ok");
+    model_where(&mut client, |m| needs(m, pane, NeedKind::Done, "from inside") && built(m));
 }
 
 #[test]

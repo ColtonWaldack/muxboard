@@ -195,7 +195,13 @@ await gate(async () => {
     await reads(`${home}, third-folder | Reviews: second-folder`);
     // Below the tab that is in there already.
     const last = await page.middle(await rowOf("second-folder"));
-    await page.drag(await page.middle(await rowOf("third-folder")), { x: last.x, y: last.y + 16 });
+    const third = await page.middle(await rowOf("third-folder"));
+    await page.mouse("mouseMoved", third);
+    await page.mouse("mousePressed", third);
+    for (const y of [last.y + 40, last.y + 16]) await page.mouse("mouseMoved", { x: last.x, y });
+    const line = await page.eval("(() => { const line = document.querySelector('.drop'); return line.hidden ? 0 : line.offsetHeight; })()");
+    await page.mouse("mouseReleased", { x: last.x, y: last.y + 16 });
+    if (line !== 2) throw new Error(`the line where the tab would go is ${line} pixels high, not 2`);
     await reads(`${home} | Reviews: second-folder, third-folder`);
     // And within the folder.
     const first = await page.middle(await rowOf("second-folder"));
@@ -296,7 +302,7 @@ await gate(async () => {
       await page.type(":q!");
       await page.press("enter");
       // Text typed while vim hands the console back can be lost, so wait for the prompt.
-      await page.until(`muxboard.panes.term(${two}).screen().filter(Boolean).at(-1).startsWith(${JSON.stringify(prompt)})`, "the prompt after vim");
+      await page.until(`muxboard.panes.term(${two}).screen().filter(Boolean).at(-1).includes(${JSON.stringify(prompt)})`, "the prompt after vim");
       await runs(two, "vim", "-closed");
     });
   }

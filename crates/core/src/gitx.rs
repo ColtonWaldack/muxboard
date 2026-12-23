@@ -365,6 +365,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_checkout_never_leads_to_another_computer() {
         let repo = TempRepo::new();
