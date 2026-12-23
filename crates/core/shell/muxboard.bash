@@ -30,7 +30,7 @@ __mb_prompt() {
     fi
     folder=${folder//[[:cntrl:]]/}
     [ -n "$__mb_running" ] && printf '\033]6973;done;%s\033\\' "$code"
-    __mb_running=
+    __mb_running=$__mb_unmarked
     __mb_history=$(HISTTIMEFORMAT= history 1)
     printf '\033]7;file://%s%s\033\\' "$host" "${folder//%/%25}"
     return $code
@@ -62,4 +62,7 @@ fi
 if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 4 ]; }; then
     # The second part sets a variable in this shell, which the first, a subshell, cannot do.
     PS0='$(__mb_start)${PS0:$((__mb_running = 1, 0)):0}'"$PS0"
+else
+    # Without that mark, every prompt counts as the end of a command.
+    __mb_unmarked=1
 fi

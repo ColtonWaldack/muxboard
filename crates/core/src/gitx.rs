@@ -193,7 +193,7 @@ pub fn slug(branch: &str) -> String {
 }
 
 /// A path without `..`, trailing separators or, on Windows, forward slashes.
-fn plain(path: &Path) -> PathBuf {
+pub fn plain(path: &Path) -> PathBuf {
     let mut plain = PathBuf::new();
     for part in path.components() {
         match part {

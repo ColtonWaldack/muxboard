@@ -49,6 +49,9 @@ pub struct Pane {
     #[serde(flatten)]
     pub state: PaneState,
     pub exit_code: Option<i32>,
+    /// Nothing has been started in it yet. That happens when someone looks at it.
+    #[serde(default)]
+    pub dormant: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -78,6 +81,9 @@ pub struct Repo {
     pub id: Id,
     pub root: String,
     pub name: String,
+    /// Whether it is a git repo, rather than a plain folder.
+    #[serde(default)]
+    pub git: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -191,7 +197,7 @@ impl Model {
             return repo.id;
         }
         let id = self.id();
-        self.repos.push(Repo { id, root: root.to_string(), name: base_name(root) });
+        self.repos.push(Repo { id, root: root.to_string(), name: base_name(root), git: false });
         id
     }
 
@@ -210,6 +216,7 @@ impl Model {
             running: None,
             state: PaneState::Idle,
             exit_code: None,
+            dormant: false,
         };
         self.panes.insert(id, pane);
         id

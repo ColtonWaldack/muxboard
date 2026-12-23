@@ -39,6 +39,7 @@ fn forget_live_state(model: &mut Model) {
         pane.state = PaneState::Idle;
         pane.running = None;
         pane.exit_code = None;
+        pane.dormant = true;
     }
     for workspace in &mut model.workspaces {
         workspace.statuses.clear();
@@ -77,6 +78,7 @@ mod tests {
         let pane = model.workspaces[0].tabs[0].focused_pane;
         model.split(pane, Dir::Right, None);
         model.new_tab(ws, Some("servers".into()), vec!["npm".into(), "run".into(), "dev".into()]);
+        model.panes.values_mut().for_each(|pane| pane.dormant = true);
         model
     }
 
@@ -97,6 +99,7 @@ mod tests {
         live.state = PaneState::Needs { kind: NeedKind::Done, text: "waiting".into(), since: 7 };
         live.running = Some("cargo".into());
         live.exit_code = Some(1);
+        live.dormant = false;
         model.workspaces[0].statuses.insert("tests".into(), "1 failing".into());
         save(&dir, &model).unwrap();
 
@@ -105,6 +108,7 @@ mod tests {
         assert_eq!(pane.state, PaneState::Idle);
         assert_eq!(pane.running, None);
         assert_eq!(pane.exit_code, None);
+        assert!(pane.dormant);
         assert!(loaded.workspaces[0].statuses.is_empty());
     }
 

@@ -14,13 +14,15 @@ pub struct Config {
     pub keymap: BTreeMap<String, Option<String>>,
     /// Play a sound with desktop notifications.
     pub notification_sound: bool,
+    /// The shell for new terminals, with its arguments. Empty means the system's own.
+    pub shell: Vec<String>,
     /// Let shells report their folder and the command in progress. Applies to new terminals.
     pub shell_integration: bool,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { keymap: BTreeMap::new(), notification_sound: false, shell_integration: true }
+        Config { keymap: BTreeMap::new(), notification_sound: false, shell: vec![], shell_integration: true }
     }
 }
 

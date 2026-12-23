@@ -2,19 +2,22 @@
 //! every other thread only sends it messages.
 
 mod clients;
+mod projects;
 mod ptys;
 mod store;
 
 use muxboard_core::attention::Attention;
 use muxboard_core::ipc::{self, Client};
-use muxboard_core::model::{Id, Model};
-use muxboard_core::shellint::{self, Launch};
-use muxboard_core::{config, paths};
+use muxboard_core::model::{Id, Model, NeedKind};
+use muxboard_core::project::Trust;
 use muxboard_core::protocol::{Envelope, Frame, Request, ServerMsg, PROTOCOL_VERSION};
 use muxboard_core::scanner::{clean_text, Scanner, Signal};
+use muxboard_core::shellint::{self, Launch};
+use muxboard_core::{config, gitx, paths};
+use projects::Step;
 use ptys::{Pty, Ring, CURSOR_REPORT, REPLAY_BYTES};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -39,6 +42,8 @@ pub enum Msg {
     Gone { client: u64 },
     Output { pane: Id, data: Vec<u8> },
     Exited { pane: Id, code: i32 },
+    /// What to do now that another thread has finished its part.
+    Then(Box<dyn FnOnce(&mut Daemon) + Send>),
 }
 
 struct ClientState {
@@ -55,9 +60,23 @@ struct PaneRt {
     pty: Option<Pty>,
     scanner: Scanner,
     attention: Attention,
+    /// What is left to do in it, one step per prompt.
+    steps: VecDeque<Step>,
+    /// Whether its shell says when it shows a prompt.
+    reports_prompts: bool,
+    at_prompt: bool,
+    /// A command was started and its end has not been reported.
+    in_command: bool,
 }
 
-struct Daemon {
+impl PaneRt {
+    fn command_started(&mut self) {
+        self.at_prompt = false;
+        self.in_command = true;
+    }
+}
+
+pub struct Daemon {
     dir: PathBuf,
     /// When the model last changed, if that change has not been saved yet.
     unsaved: Option<Instant>,
@@ -67,6 +86,9 @@ struct Daemon {
     /// The pane with the keyboard and the client that said so. None when no window has it.
     focus: Option<(u64, Id)>,
     events: Sender<Msg>,
+    /// Folders to read the branch of.
+    lookups: Sender<String>,
+    trust: Trust,
     started: Instant,
     had_client: bool,
     stopping: bool,
@@ -95,7 +117,9 @@ pub fn run() -> io::Result<()> {
     if let Err(err) = shellint::write_files(&dir.join(SHELL_FILES)) {
         eprintln!("muxboard daemon: no shell integration: {err}");
     }
-    let mut daemon = Daemon {
+    let daemon = Daemon {
+        lookups: projects::follow_branches(events.clone()),
+        trust: Trust::load(&dir),
         dir,
         unsaved: None,
         model,
@@ -109,10 +133,7 @@ pub fn run() -> io::Result<()> {
         model_dirty: false,
         last_push: Instant::now(),
     };
-    // Give every restored pane a fresh process.
-    if !daemon.model.panes.is_empty() {
-        daemon.changed();
-    }
+    daemon.look_at_all();
     daemon.run(rx);
     ptys::wait_until_closed(CLOSE_LIMIT);
     Ok(())
@@ -142,10 +163,16 @@ fn start_dir(cwd: &str, workspace_folder: &str) -> PathBuf {
 
 /// What to run for a pane, and in which folder. An empty command means the user's shell, or for
 /// a folder inside WSL the shell there.
-fn command_and_folder(command: &[String], cwd: &str, workspace_folder: &str) -> (Vec<String>, PathBuf) {
+fn command_and_folder(
+    command: &[String],
+    shell: &[String],
+    cwd: &str,
+    workspace_folder: &str,
+) -> (Vec<String>, PathBuf) {
     let inside = shellint::wsl_folder(cwd).filter(|_| cfg!(windows));
     let mut argv = match (command, &inside) {
         ([], Some((distribution, _))) => vec!["wsl.exe".into(), "-d".into(), distribution.clone()],
+        ([], None) if !shell.is_empty() => shell.to_vec(),
         ([], None) => ptys::default_shell(),
         _ => command.to_vec(),
     };
@@ -225,7 +252,12 @@ impl Daemon {
                         self.send(client, Frame::control(&ServerMsg::Bye));
                     }
                     Some(Envelope { id, request }) => {
-                        let answer = self.request(client, request);
+                        let known = self.clients.get(&client).is_some_and(|c| c.hello);
+                        let answer = match if known { self.answer_later(client, id, request) } else { Ok(Some(request)) } {
+                            Ok(None) => return,
+                            Ok(Some(request)) => self.request(client, request),
+                            Err(why) => Err(why),
+                        };
                         self.reply(client, id, answer);
                     }
                     None => self.drop_client(client),
@@ -239,9 +271,11 @@ impl Daemon {
                 Frame::Output { .. } | Frame::Replay { .. } => {}
             },
             Msg::Output { pane, data } => self.output(pane, data),
+            Msg::Then(then) => then(self),
             Msg::Exited { pane, code } => {
                 if let Some(rt) = self.panes.get_mut(&pane) {
                     rt.pty = None;
+                    rt.steps.clear();
                     rt.attention = Attention::default();
                 }
                 if let Some(model) = self.model.panes.get_mut(&pane) {
@@ -276,6 +310,10 @@ impl Daemon {
                 Ok(None)
             }
             Request::Attach { pane } => {
+                if self.model.panes.get(&pane).is_some_and(|pane| pane.dormant) {
+                    self.start(pane, Ring::new(REPLAY_BYTES));
+                    self.touch();
+                }
                 let replay = self.panes.get(&pane).ok_or("no such pane")?.ring.snapshot();
                 self.clients.get_mut(&client).ok_or("unknown client")?.attached.insert(pane);
                 if !replay.is_empty() {
@@ -292,7 +330,9 @@ impl Daemon {
                 Ok(None)
             }
             Request::OpenFolder { path, command } => {
+                let path = gitx::plain(Path::new(&path)).to_string_lossy().replacen(r"\\wsl$\", r"\\wsl.localhost\", 1);
                 let workspace = self.model.open_folder(&path, command);
+                self.list_worktrees(path);
                 let pane = self
                     .model
                     .workspaces
@@ -373,6 +413,7 @@ impl Daemon {
                 let focused = self.is_focused(pane);
                 self.attention(pane)?.agent(event, focused, now());
                 self.refresh(pane);
+                self.look_at(pane); // An agent changes branches without a prompt in between.
                 Ok(None)
             }
             Request::StatusSet { workspace, key, text } => {
@@ -390,13 +431,21 @@ impl Daemon {
                 Ok(None)
             }
             Request::Send { pane, text } => {
-                if self.panes.get(&pane).ok_or("no such pane")?.pty.is_none() {
+                self.model.panes.get(&pane).ok_or("no such pane")?;
+                if self.panes.get(&pane).is_none_or(|rt| rt.pty.is_none()) {
                     return Err("nothing is running in that pane".into());
                 }
                 self.type_into(pane, text.into_bytes());
                 Ok(None)
             }
             Request::List => Ok(Some(serde_json::to_value(&self.model).map_err(|err| err.to_string())?)),
+            // Taken by `answer_later` before this is reached.
+            Request::Branches { .. }
+            | Request::WorktreeCreate { .. }
+            | Request::WorktreeRemove { .. }
+            | Request::Project { .. }
+            | Request::TrustProject { .. }
+            | Request::RunCommand { .. } => Ok(None),
         }
     }
 
@@ -469,7 +518,8 @@ impl Daemon {
     /// Call after the set of panes may have changed: starts new ones and ends removed ones.
     fn changed(&mut self) {
         self.panes.retain(|pane, _| self.model.panes.contains_key(pane));
-        let new: Vec<Id> = self.model.panes.keys().filter(|pane| !self.panes.contains_key(pane)).copied().collect();
+        let waiting = self.model.panes.values().filter(|pane| !pane.dormant && !self.panes.contains_key(&pane.id));
+        let new: Vec<Id> = waiting.map(|pane| pane.id).collect();
         for pane in new {
             self.start(pane, Ring::new(REPLAY_BYTES));
         }
@@ -482,12 +532,15 @@ impl Daemon {
         let folder = self.model.workspaces.iter().find(|w| w.id == workspace).map(|w| w.folder.clone());
         let folder = folder.unwrap_or_default();
         let Some(spec) = self.model.panes.get_mut(&pane) else { return };
-        let (argv, cwd) = command_and_folder(&spec.command, &spec.cwd, &folder);
-        let launch = if config::load(&self.dir).0.shell_integration {
-            shellint::integrate(argv, &self.dir.join(SHELL_FILES), |name| std::env::var(name).ok())
+        spec.dormant = false;
+        let config = config::load(&self.dir).0;
+        let (argv, cwd) = command_and_folder(&spec.command, &config.shell, &spec.cwd, &folder);
+        let launch = if config.shell_integration {
+            shellint::integrate(argv.clone(), &self.dir.join(SHELL_FILES), |name| std::env::var(name).ok())
         } else {
-            Launch { argv, env: vec![] }
+            Launch { argv: argv.clone(), env: vec![] }
         };
+        let reports_prompts = launch != Launch { argv, env: vec![] };
         let mut env = vec![
             ("MUXBOARD_PANE", pane.to_string()),
             ("MUXBOARD_WORKSPACE", workspace.to_string()),
@@ -516,8 +569,19 @@ impl Daemon {
             Err(why) => (None, Some(format!("muxboard: {why}\r\n"))),
         };
         spec.running = None;
-        self.panes.insert(pane, PaneRt { ring, pty, scanner: Scanner::default(), attention: Attention::default() });
+        let rt = PaneRt {
+            ring,
+            pty,
+            scanner: Scanner::default(),
+            attention: Attention::default(),
+            steps: VecDeque::new(),
+            reports_prompts,
+            at_prompt: false,
+            in_command: false,
+        };
+        self.panes.insert(pane, rt);
         self.refresh(pane);
+        self.look_at(pane);
         if let Some(text) = failure {
             self.output(pane, text.into_bytes());
         }
@@ -552,6 +616,7 @@ impl Daemon {
         let focused = self.is_focused(pane);
         let (Some(rt), Some(model)) = (self.panes.get_mut(&pane), self.model.panes.get_mut(&pane)) else { return };
         let (cwd, running) = (model.cwd.clone(), model.running.clone());
+        let mut prompted = false;
         for signal in signals {
             match signal {
                 Signal::Notify { title, body } => {
@@ -559,11 +624,24 @@ impl Daemon {
                     rt.attention.in_band(&text, focused, now());
                 }
                 Signal::Bell => rt.attention.in_band("", focused, now()),
-                Signal::Cwd(folder) => model.cwd = folder,
-                Signal::CommandStart { name } => model.running = Some(name).filter(|name| !name.is_empty()),
-                Signal::CommandEnd { .. } => {
+                // Shells report their folder at every prompt.
+                Signal::Cwd(folder) => {
+                    model.cwd = folder;
+                    prompted = true;
+                    rt.at_prompt = !rt.in_command;
+                }
+                Signal::CommandStart { name } => {
+                    model.running = Some(name).filter(|name| !name.is_empty());
+                    rt.command_started();
+                }
+                Signal::CommandEnd { code } => {
                     model.running = None;
                     rt.attention.agent_gone();
+                    rt.in_command = false;
+                    if code.is_some_and(|code| code != 0) && !rt.steps.is_empty() {
+                        rt.steps.clear();
+                        rt.attention.notify(NeedKind::Done, "The setup failed, so the rest was not started", focused, now());
+                    }
                 }
             }
         }
@@ -574,6 +652,10 @@ impl Daemon {
             self.model_dirty = true;
         }
         self.refresh(pane);
+        if prompted {
+            self.look_at(pane);
+            self.next_step(pane);
+        }
     }
 
     fn model_frame(&self) -> Frame {

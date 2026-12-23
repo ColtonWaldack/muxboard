@@ -6,6 +6,7 @@ pub mod gitx;
 pub mod ipc;
 pub mod model;
 pub mod paths;
+pub mod project;
 pub mod protocol;
 pub mod scanner;
 pub mod shellint;

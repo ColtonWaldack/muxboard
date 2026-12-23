@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 
 const KIND_CONTROL: u8 = 1;
@@ -145,6 +145,29 @@ pub enum Request {
     Send { pane: Id, text: String },
     /// Replies with the whole model.
     List,
+    /// Replies with a repo's branches, the most recently used first, and the current one.
+    Branches { repo: Id },
+    /// Adds a worktree and opens it. `start` is typed into its shell once that is ready.
+    WorktreeCreate {
+        repo: Id,
+        branch: String,
+        base: String,
+        #[serde(default)]
+        start: Option<String>,
+    },
+    /// Closes a workspace and deletes its worktree. When that would lose work, nothing happens
+    /// without `force` and the reply says why.
+    WorktreeRemove {
+        workspace: Id,
+        #[serde(default)]
+        force: bool,
+    },
+    /// Replies with the project file for a workspace and whether the user has approved it.
+    Project { workspace: Id },
+    /// Approves the project file, if `content` is what it still says.
+    TrustProject { workspace: Id, content: String },
+    /// Runs a command from the project file in a tab of its own.
+    RunCommand { workspace: Id, name: String },
 }
 
 /// A request plus the id its reply will echo.
