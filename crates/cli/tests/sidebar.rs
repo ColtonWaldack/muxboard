@@ -2,8 +2,9 @@
 
 mod common;
 
-use common::{attached_shell, model_where, ok, open_shell, type_into, TestDaemon};
-use muxboard_core::attention::AgentEvent;
+#[cfg(windows)]
+use {common::{attached_shell, model_where, type_into}, muxboard_core::attention::AgentEvent};
+use common::{ok, open_shell, TestDaemon};
 use muxboard_core::ipc::Client;
 use muxboard_core::model::{Id, Model};
 use muxboard_core::protocol::Request;
