@@ -6,7 +6,7 @@ use std::path::Path;
 
 pub const FILE: &str = "config.json";
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Config {
     /// Key overrides by action name, such as `"split_right": "ctrl+shift+r"`.
@@ -14,6 +14,14 @@ pub struct Config {
     pub keymap: BTreeMap<String, Option<String>>,
     /// Play a sound with desktop notifications.
     pub notification_sound: bool,
+    /// Let shells report their folder and the command in progress. Applies to new terminals.
+    pub shell_integration: bool,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config { keymap: BTreeMap::new(), notification_sound: false, shell_integration: true }
+    }
 }
 
 /// Loads the settings. A missing file means defaults. A file that cannot be read also means
@@ -57,6 +65,13 @@ mod tests {
         assert_eq!(notice, None);
         assert_eq!(config.keymap["split_right"], Some("ctrl+shift+r".to_string()));
         assert_eq!(config.keymap["close_pane"], None);
+    }
+
+    #[test]
+    fn settings_left_out_keep_their_defaults() {
+        let (config, _) = load(&dir_with("partial", Some(r#"{"notification_sound":true}"#)));
+        assert_eq!(config, Config { notification_sound: true, ..Config::default() });
+        assert!(config.shell_integration);
     }
 
     #[test]

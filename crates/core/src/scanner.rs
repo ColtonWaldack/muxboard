@@ -173,7 +173,11 @@ fn osc_9(rest: &str) -> Option<Signal> {
 
 fn folder_from_url(url: &str) -> Option<String> {
     let after_scheme = url.strip_prefix("file://")?;
-    let path = percent_decode(&after_scheme[after_scheme.find('/')?..]);
+    let slash = after_scheme.find('/')?;
+    let (host, path) = (&after_scheme[..slash], percent_decode(&after_scheme[slash..]));
+    if host == "wsl.localhost" {
+        return Some(format!(r"\\wsl.localhost{}", path.replace('/', "\\")));
+    }
     let windows = path.as_bytes().get(2) == Some(&b':') && path.as_bytes()[1].is_ascii_alphabetic();
     Some(if windows { path[1..].replace('/', "\\") } else { path })
 }
@@ -270,6 +274,9 @@ mod tests {
         assert_eq!(scan(b"\x1b]7;file://mac.local/Users/x/my%20code/%C3%A9\x1b\\"), vec![cwd("/Users/x/my code/é")]);
         assert_eq!(scan(b"\x1b]7;file://localhost/C:/code/app\x07"), vec![cwd(r"C:\code\app")]);
         assert_eq!(scan(b"\x1b]7;file:///tmp\x07"), vec![cwd("/tmp")]);
+        // Git Bash and WSL, in the form that Windows knows the folder by.
+        assert_eq!(scan(b"\x1b]7;file:///C:/code/app\x07"), vec![cwd(r"C:\code\app")]);
+        assert_eq!(scan(b"\x1b]7;file://wsl.localhost/Ubuntu/home/x\x07"), vec![cwd(r"\\wsl.localhost\Ubuntu\home\x")]);
         assert_eq!(scan(b"\x1b]9;9;C:\\code\\app\x1b\\"), vec![cwd(r"C:\code\app")]);
         assert_eq!(scan(b"\x1b]9;9;\"C:\\code\\app\"\x1b\\"), vec![cwd(r"C:\code\app")]);
     }

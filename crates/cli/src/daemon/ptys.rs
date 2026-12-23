@@ -63,17 +63,19 @@ pub struct Pty {
 }
 
 impl Pty {
-    /// Starts `command` (or the default shell when it is empty) and three threads: one sends
+    /// Starts `argv` and three threads: one sends
     /// its output to the daemon, one reports its exit, and one writes what is typed, so that
     /// a process that stops reading can never stall the daemon.
     pub fn spawn(
         pane: Id,
-        command: &[String],
+        argv: &[String],
         cwd: &Path,
-        env: &[(&str, String)],
+        env: &[(String, String)],
         events: Sender<Msg>,
     ) -> Result<Pty, String> {
-        let argv = if command.is_empty() { default_shell() } else { command.to_vec() };
+        if argv.is_empty() {
+            return Err("there is nothing to run".into());
+        }
         let size = PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 };
         let pair = native_pty_system().openpty(size).map_err(|err| err.to_string())?;
         let mut builder = CommandBuilder::new(&argv[0]);
@@ -161,7 +163,8 @@ pub fn wait_until_closed(limit: Duration) {
     }
 }
 
-fn default_shell() -> Vec<String> {
+/// The user's own shell.
+pub fn default_shell() -> Vec<String> {
     if cfg!(windows) {
         let on_path = |exe: &str| {
             std::env::var_os("PATH")

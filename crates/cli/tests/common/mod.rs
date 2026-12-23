@@ -17,6 +17,10 @@ pub struct TestDaemon {
 }
 
 pub fn spawn_daemon(dir: &Path) -> Child {
+    spawn_daemon_with(dir, |_, _| {})
+}
+
+fn spawn_daemon_with(dir: &Path, prepare: impl FnOnce(&Path, &mut Command)) -> Child {
     let mut command = Command::new(env!("CARGO_BIN_EXE_muxboard"));
     // Never let a test run put a console window on screen.
     #[cfg(windows)]
@@ -29,9 +33,9 @@ pub fn spawn_daemon(dir: &Path) -> Child {
         .arg("daemon")
         .env("MUXBOARD_DATA_DIR", dir)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn()
-        .expect("start the daemon")
+        .stdout(Stdio::null());
+    prepare(dir, &mut command);
+    command.spawn().expect("start the daemon")
 }
 
 /// Waits for a process to end. None if it is still running after `timeout`.
@@ -50,16 +54,26 @@ pub fn wait_exit(child: &mut Child, timeout: Duration) -> Option<std::process::E
 
 impl TestDaemon {
     pub fn start() -> TestDaemon {
+        TestDaemon::start_with(|_, _| {})
+    }
+
+    /// Starts a daemon after `prepare` has set up its new data folder and its environment.
+    pub fn start_with(prepare: impl FnOnce(&Path, &mut Command)) -> TestDaemon {
         let unique = format!("mb-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst));
         let dir = std::env::temp_dir().join(unique);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create the test data folder");
-        TestDaemon::start_in(dir)
+        let child = spawn_daemon_with(&dir, prepare);
+        TestDaemon::wait_for(dir, child)
     }
 
     /// Starts a daemon on an existing data folder, for restart tests.
     pub fn start_in(dir: PathBuf) -> TestDaemon {
         let child = spawn_daemon(&dir);
+        TestDaemon::wait_for(dir, child)
+    }
+
+    fn wait_for(dir: PathBuf, child: Child) -> TestDaemon {
         let daemon = TestDaemon { dir, child };
         let deadline = Instant::now() + Duration::from_secs(10);
         while Client::connect_raw(&daemon.dir).is_err() {

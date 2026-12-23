@@ -8,7 +8,8 @@ mod store;
 use muxboard_core::attention::Attention;
 use muxboard_core::ipc::{self, Client};
 use muxboard_core::model::{Id, Model};
-use muxboard_core::paths;
+use muxboard_core::shellint::{self, Launch};
+use muxboard_core::{config, paths};
 use muxboard_core::protocol::{Envelope, Frame, Request, ServerMsg, PROTOCOL_VERSION};
 use muxboard_core::scanner::{clean_text, Scanner, Signal};
 use ptys::{Pty, Ring, CURSOR_REPORT, REPLAY_BYTES};
@@ -24,6 +25,8 @@ const STARTUP_GRACE: Duration = Duration::from_secs(30);
 /// Model snapshots go out at most this often.
 const PUSH_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_STATUSES: usize = 20;
+/// Where the shell integration scripts are, inside the data folder.
+const SHELL_FILES: &str = "shell";
 const IDLE_TICK: Duration = Duration::from_millis(250);
 /// How long the daemon may take to close its terminals' consoles before it exits anyway.
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
@@ -89,6 +92,9 @@ pub fn run() -> io::Result<()> {
     if let Some(notice) = notice {
         eprintln!("muxboard daemon: {notice}");
     }
+    if let Err(err) = shellint::write_files(&dir.join(SHELL_FILES)) {
+        eprintln!("muxboard daemon: no shell integration: {err}");
+    }
     let mut daemon = Daemon {
         dir,
         unsaved: None,
@@ -132,6 +138,25 @@ fn home_dir() -> PathBuf {
 /// else the home folder.
 fn start_dir(cwd: &str, workspace_folder: &str) -> PathBuf {
     [cwd, workspace_folder].into_iter().map(PathBuf::from).find(|dir| dir.is_dir()).unwrap_or_else(home_dir)
+}
+
+/// What to run for a pane, and in which folder. An empty command means the user's shell, or for
+/// a folder inside WSL the shell there.
+fn command_and_folder(command: &[String], cwd: &str, workspace_folder: &str) -> (Vec<String>, PathBuf) {
+    let inside = shellint::wsl_folder(cwd).filter(|_| cfg!(windows));
+    let mut argv = match (command, &inside) {
+        ([], Some((distribution, _))) => vec!["wsl.exe".into(), "-d".into(), distribution.clone()],
+        ([], None) => ptys::default_shell(),
+        _ => command.to_vec(),
+    };
+    let Some((_, path)) = inside else { return (argv, start_dir(cwd, workspace_folder)) };
+    if shellint::program_name(&argv[0]) == "wsl" && !argv.iter().any(|arg| arg == "--cd") {
+        argv.splice(1..1, ["--cd".to_string(), path]);
+        // The folder is given to wsl.exe itself. Touching it from here could block for seconds,
+        // while Windows starts the distribution.
+        return (argv, home_dir());
+    }
+    (argv, PathBuf::from(cwd))
 }
 
 /// This process's PATH with the folder of the `muxboard` program in front.
@@ -457,17 +482,34 @@ impl Daemon {
         let folder = self.model.workspaces.iter().find(|w| w.id == workspace).map(|w| w.folder.clone());
         let folder = folder.unwrap_or_default();
         let Some(spec) = self.model.panes.get_mut(&pane) else { return };
-        let mut env = vec![("MUXBOARD_PANE", pane.to_string()), ("MUXBOARD_WORKSPACE", workspace.to_string())];
+        let (argv, cwd) = command_and_folder(&spec.command, &spec.cwd, &folder);
+        let launch = if config::load(&self.dir).0.shell_integration {
+            shellint::integrate(argv, &self.dir.join(SHELL_FILES), |name| std::env::var(name).ok())
+        } else {
+            Launch { argv, env: vec![] }
+        };
+        let mut env = vec![
+            ("MUXBOARD_PANE", pane.to_string()),
+            ("MUXBOARD_WORKSPACE", workspace.to_string()),
+            ("COLORTERM", "truecolor".to_string()),
+        ];
         // So that `muxboard` works in the pane and talks to this daemon.
         env.push(("MUXBOARD_DATA_DIR", self.dir.to_string_lossy().into_owned()));
         if let Some(path) = path_with_own_folder() {
             env.push(("PATH", path));
         }
+        if let Ok(exe) = std::env::current_exe() {
+            env.push(("MUXBOARD_EXE", exe.to_string_lossy().into_owned()));
+            if let Some(folder) = exe.parent().filter(|_| cfg!(unix)) {
+                env.push(("MUXBOARD_BIN", folder.to_string_lossy().into_owned()));
+            }
+        }
         if cfg!(unix) {
             env.push(("TERM", "xterm-256color".to_string()));
-            env.push(("COLORTERM", "truecolor".to_string()));
         }
-        let started = Pty::spawn(pane, &spec.command, &start_dir(&spec.cwd, &folder), &env, self.events.clone());
+        let env: Vec<(String, String)> =
+            env.into_iter().map(|(name, value)| (name.to_string(), value)).chain(launch.env).collect();
+        let started = Pty::spawn(pane, &launch.argv, &cwd, &env, self.events.clone());
         spec.exit_code = started.as_ref().err().map(|_| -1);
         let (pty, failure) = match started {
             Ok(pty) => (Some(pty), None),
@@ -518,7 +560,7 @@ impl Daemon {
                 }
                 Signal::Bell => rt.attention.in_band("", focused, now()),
                 Signal::Cwd(folder) => model.cwd = folder,
-                Signal::CommandStart { name } => model.running = Some(name),
+                Signal::CommandStart { name } => model.running = Some(name).filter(|name| !name.is_empty()),
                 Signal::CommandEnd { .. } => {
                     model.running = None;
                     rt.attention.agent_gone();

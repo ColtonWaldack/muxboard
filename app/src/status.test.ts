@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Model, Pane, PaneState, Workspace } from "./model.ts";
-import { announcements, displayPath, dropAt, focusIn, groups, longestWaiting, moves, needCount, programName, rowOf, waitText } from "./status.ts";
+import { announcements, commandName, displayPath, dropAt, focusIn, groups, longestWaiting, moves, needCount, programName, rowOf, waitText } from "./status.ts";
 
 const MIN = 60_000;
 const NOW = 100 * 60 * MIN;
@@ -45,6 +45,9 @@ test("the most urgent pane decides the row: needs, then working, then idle", () 
   const two = model([workspace(1, 1, [1, 2])], panes);
   assert.deepEqual(rowOf(two, two.workspaces[0], NOW), { name: "ws1", state: "working", text: "shell · working 3m", wait: "", chips: [] });
 
+  const agent = model([workspace(1, 1, [1])], [pane(1, { state: "working", since: NOW }, { running: "claude --model opus 'fix the csv export'" })]);
+  assert.equal(rowOf(agent, agent.workspaces[0], NOW).text, "claude · working now");
+
   const one = model([workspace(1, 1, [1])], panes);
   assert.equal(rowOf(one, one.workspaces[0], NOW).state, "idle");
 });
@@ -81,6 +84,19 @@ test("program names drop the folder and .exe", () => {
   assert.equal(programName(pane(1, { state: "idle" }, { command: ["C:\\Program Files\\PowerShell\\pwsh.exe", "-NoLogo"] })), "pwsh");
   assert.equal(programName(pane(1, { state: "idle" }, { command: ["/bin/zsh"] })), "zsh");
   assert.equal(programName(pane(1)), "shell");
+});
+
+test("a working row names just the program of a long command line", () => {
+  const cases = {
+    "claude --continue": "claude",
+    "cd app && codex exec 'a; b'": "codex",
+    "$env:X = '1'; claude": "claude",
+    "FOO=1 BAR=2 /usr/local/bin/claude -p hi": "claude",
+    "& 'C:\\Program Files\\x\\Claude.exe' -c": "Claude",
+    "npm run dev": "npm",
+    "  ": "  ",
+  };
+  for (const [line, name] of Object.entries(cases)) assert.equal(commandName(line), name, line);
 });
 
 test("wait times are short", () => {
@@ -138,6 +154,8 @@ test("paths under the home folder are shortened", () => {
   assert.equal(displayPath("C:\\users\\X\\code", "C:\\Users\\x"), "~\\code");
   assert.equal(displayPath("/Users/xavier/code", "/Users/x"), "/Users/xavier/code");
   assert.equal(displayPath("/etc", ""), "/etc");
+  assert.equal(displayPath("\\\\wsl.localhost\\Ubuntu\\home\\x\\code", "C:\\Users\\x"), "Ubuntu:/home/x/code");
+  assert.equal(displayPath("\\\\wsl.localhost\\Ubuntu", "C:\\Users\\x"), "Ubuntu:/");
 });
 
 test("dropping an item before or after another keeps every item once", () => {

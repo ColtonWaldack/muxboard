@@ -148,3 +148,24 @@ fn status_chips_are_set_replaced_and_cleared() {
     model_where(&mut client, |m| m.workspaces[0].statuses.is_empty());
     assert!(client.request(Request::StatusClear { workspace: 9999, key: "x".into() }).unwrap().is_err());
 }
+
+#[test]
+fn a_command_without_a_name_is_not_shown_as_running() {
+    let daemon = TestDaemon::start();
+    // Only the marks printed here should count, not those of the shell itself.
+    std::fs::write(daemon.dir.join("config.json"), r#"{"shell_integration":false}"#).unwrap();
+    let mut client = daemon.client();
+    let pane = attached_shell(&mut client, &daemon.dir);
+    ok(&mut client, Request::Subscribe);
+    let start = |name: &str| {
+        if cfg!(windows) {
+            format!("[Console]::Write([char]27 + ']6973;run;{name}' + [char]7)\r")
+        } else {
+            format!("printf '\\033]6973;run;{name}\\007'\n")
+        }
+    };
+    type_into(&mut client, pane, &start("npm test"));
+    model_where(&mut client, |m| m.panes[&pane].running.as_deref() == Some("npm test"));
+    type_into(&mut client, pane, &start(""));
+    model_where(&mut client, |m| m.panes[&pane].running.is_none());
+}

@@ -300,6 +300,10 @@ fn backup_of(file: &Path) -> PathBuf {
 }
 
 fn own_path() -> Result<String, String> {
+    // Set by the muxboard command inside WSL, where this program has another path.
+    if let Ok(program) = std::env::var("MUXBOARD_HOOK_PROGRAM") {
+        return Ok(program);
+    }
     std::env::current_exe().map(|exe| exe.to_string_lossy().into_owned()).map_err(|err| err.to_string())
 }
 

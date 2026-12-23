@@ -37,6 +37,22 @@ export function programName(pane: Pane): string {
   return program ? baseName(program).replace(/\.exe$/i, "") : "shell";
 }
 
+/** The program in a command line: its last command, without arguments, folder or `.exe`. */
+export function commandName(line: string): string {
+  // Quoted parts are kept whole, so that a separator inside one does not count.
+  const words = line.match(/'[^']*'|"[^"]*"|&&|\|\||[;|&]|[^\s;|&'"]+/g) ?? [];
+  let name = "";
+  let first = true;
+  for (const word of words) {
+    if (/^(&&|\|\||[;|&])$/.test(word)) first = true;
+    else if (first && !/^\w+=/.test(word)) {
+      name = word;
+      first = false;
+    }
+  }
+  return baseName(name.replace(/^['"]|['"]$/g, "")).replace(/\.exe$/i, "") || line;
+}
+
 export function waitText(ms: number): string {
   const minutes = Math.floor(ms / 60_000);
   if (minutes < 1) return "now";
@@ -65,7 +81,7 @@ export function rowOf(model: Model, workspace: Workspace, now: number): Row {
 
   const working = oldest(panes.filter((pane): pane is Working => pane.state === "working"));
   if (working) {
-    return { name, state: "working", text: `${programName(working)} · working ${waitText(now - working.since)}`, wait: "", chips };
+    return { name, state: "working", text: `${commandName(programName(working))} · working ${waitText(now - working.since)}`, wait: "", chips };
   }
 
   const tab = workspace.tabs.find((t) => t.id === workspace.active_tab);
@@ -138,6 +154,8 @@ export function focusIn(model: Model, pane: Id): void {
 
 /** A folder with the home folder written as `~`. */
 export function displayPath(path: string, home: string): string {
+  const wsl = /^\\\\wsl\.localhost\\([^\\]+)(.*)$/.exec(path);
+  if (wsl) return `${wsl[1]}:${wsl[2].replaceAll("\\", "/") || "/"}`;
   if (!home) return path;
   const windows = /^[a-z]:/i.test(home);
   const same = windows
