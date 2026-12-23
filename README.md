@@ -9,7 +9,7 @@
 A local-only alternative to [cmux](https://github.com/manaflow-ai/cmux) for macOS **and** Windows.<br />
 No account, no telemetry, no online calls.
 
-![macOS and Windows](https://img.shields.io/badge/macOS%20%7C%20Windows-2f6feb) ![Works offline](https://img.shields.io/badge/works-offline-2ea043) ![No telemetry](https://img.shields.io/badge/telemetry-none-2ea043) ![Rust and Tauri 2](https://img.shields.io/badge/Rust-Tauri%202-b7410e)
+![macOS and Windows](https://img.shields.io/badge/macOS%20%7C%20Windows-2f6feb) ![Works offline](https://img.shields.io/badge/works-offline-2ea043) ![No telemetry](https://img.shields.io/badge/telemetry-none-2ea043) ![Rust and Tauri 2](https://img.shields.io/badge/Rust-Tauri%202-b7410e) [![MIT license](https://img.shields.io/badge/license-MIT-8250df)](LICENSE)
 
 **[Download](https://github.com/ColtonWaldack/muxboard/releases/latest)** · [Features](#features) · [Offline](#offline-by-design) · [Security](#security) · [Compared with cmux](#compared-with-cmux) · [Keys](#keys)
 
@@ -231,4 +231,8 @@ It asks before it gets what you don't have yet, builds muxboard, and installs it
 
 [Development](docs/development.md) covers the tests and running it from source, and [Building on a Mac](docs/build-mac.md) the rest. The [design](docs/design.md) explains why things are the way they are.
 
-<sub>The recordings show the real interface with sample data. The licences of the open source software in muxboard come with the app, in `THIRD-PARTY-NOTICES.txt`.</sub>
+## License
+
+[MIT](LICENSE). The licenses of the open source software in muxboard come with the app, in `THIRD-PARTY-NOTICES.txt`.
+
+<sub>The recordings show the real interface with sample data.</sub>
