@@ -213,14 +213,21 @@ Any other tool can call for you with the notification sequences OSC 9, 99 and 77
 
 ## Build it yourself
 
-Needs [Rust](https://rustup.rs) and Node 24.
+One line, and nothing but [git](https://git-scm.com/downloads) needed beforehand.
+
+**Mac**, in the Terminal:
 
 ```sh
-git clone https://github.com/ColtonWaldack/muxboard.git
-cd muxboard/app
-npm ci
-npm run bundle
+git clone https://github.com/ColtonWaldack/muxboard.git && muxboard/build.sh
 ```
+
+**Windows**, in PowerShell:
+
+```powershell
+git clone https://github.com/ColtonWaldack/muxboard.git; muxboard\build.cmd
+```
+
+It asks before it gets what you don't have yet, builds muxboard, and installs it. What it may get is Rust, Node (into that folder only) and the compiler from Apple or Microsoft, which on Windows takes several GB. An app you built yourself usually opens without the warnings above.
 
 [Development](docs/development.md) covers the tests and running it from source, and [Building on a Mac](docs/build-mac.md) the rest. The [design](docs/design.md) explains why things are the way they are.
 
