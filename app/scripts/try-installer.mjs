@@ -39,7 +39,8 @@ function connections() {
       $ids = @(($all | Where-Object Name -in 'muxboard-app.exe', 'muxboard.exe').ProcessId)
       $ids += ($all | Where-Object { $_.Name -eq 'msedgewebview2.exe' }).ProcessId
       Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -in $ids -and $_.RemoteAddress -notin '127.0.0.1', '::1', '0.0.0.0', '::' } |
-        ForEach-Object { $id = $_.OwningProcess; "$(($all | Where-Object ProcessId -eq $id).CommandLine -replace '^.*(--utility-sub-type=\\S+|--type=\\S+|muxboard\\S*).*$', '$1') -> $($_.RemoteAddress):$($_.RemotePort)" }`)
+        ForEach-Object { $id = $_.OwningProcess; $one = $all | Where-Object ProcessId -eq $id
+          "$($one.Name) $([regex]::Match($one.CommandLine, '--utility-sub-type=\\S+|--type=\\S+').Value) -> $($_.RemoteAddress):$($_.RemotePort)" }`)
       .split(/\r?\n/).filter(Boolean);
   }
   let text = "";
@@ -65,9 +66,9 @@ try {
   await until(async () => /idle/.test(list()) || void (await sleep(2000)), "a terminal in the window", 45_000);
   console.log(`it runs:\n${list()}`);
   run(muxboard, "send", "--pane", /^\s+(\d+)/m.exec(list())[1], "--enter", "git --version");
-  for (let n = 0; n < 30; n++) {
+  // WebView2 goes online by itself if it is let, some of it only after a minute or two.
+  for (const end = Date.now() + (windows ? 180_000 : 60_000); Date.now() < end; await sleep(1000)) {
     for (const one of connections()) seen.add(one);
-    await sleep(1000);
   }
 } catch (error) {
   const log = join(data, "daemon.log");
@@ -81,7 +82,7 @@ try {
   run(muxboard, "stop");
 }
 if (seen.size > 0) throw new Error(`something went online:\n${[...seen].join("\n")}`);
-console.log("no connection to another computer in 30 seconds");
+console.log(`no connection to another computer in ${windows ? 180 : 60} seconds`);
 
 if (windows) {
   run(join(window, "../uninstall.exe"), "/S");

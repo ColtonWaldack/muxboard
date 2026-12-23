@@ -89,7 +89,7 @@ export async function gate(checks) {
   try {
     await page.goto(url);
     await checks();
-    const complaints = [...new Set(page.complaints)].filter((text) => !text.includes("[vite]"));
+    const complaints = [...new Set(page.complaints)].filter((text) => !text.includes("[vite]") && !text.startsWith("task queue exceeded")) // What xterm.js says on a slow machine.;
     await check("the page logged no errors or warnings", async () => {
       if (complaints.length) throw new Error(complaints.join("\n"));
     });

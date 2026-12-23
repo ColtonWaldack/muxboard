@@ -1,6 +1,6 @@
 # Smoke checklist
 
-What the automated checks cannot see: the real window, the real desktop, and a Mac. Go through it before calling a version done. Everything else is covered by `cargo test` and the three gates in `app/scripts` (see the README).
+What the automated checks cannot see: the real window in use, and the real desktop. GitHub's machines install every release on Windows and macOS, open the window and run a command in it, but nobody looks at it there. Go through it before calling a version done. Everything else is covered by `cargo test` and the three gates in `app/scripts` (see the README).
 
 Use a repo you can throw away for the worktree part.
 
@@ -47,7 +47,7 @@ Use a repo you can throw away for the worktree part.
 
 ## macOS
 
-- [ ] `cargo test` passes. It includes a test for zsh that has not run anywhere yet.
+- [ ] The app opens after you have allowed it under Privacy & Security.
 - [ ] The traffic lights sit in the sidebar's top left corner and nothing overlaps them. Dragging there moves the window.
 - [ ] ⌘Q and the Quit menu item ask before anything ends.
 - [ ] ⌘C, ⌘V, ⌘W, ⌘T, ⌘D and ⌘F do what the README says, and ⌘W does not close the window.

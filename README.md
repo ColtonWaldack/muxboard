@@ -68,7 +68,7 @@ muxboard hooks install codex     # then approve them in Codex with /hooks
 
 ## Offline by design
 
-muxboard has no server to talk to. There is no account, no telemetry, no crash reporting and no update check. No networking library is built into it, and its window may load only its own files.
+muxboard has no server to talk to. There is no account, no telemetry, no crash reporting and no update check. No networking library is built into it, and its window may load only its own files. On Windows the window is drawn by Microsoft's WebView2, which would go online by itself, so muxboard starts it with its networking switched off.
 
 Every release is installed on a clean Windows and a clean Mac, opened, and watched. If it connects to another computer, the release fails.
 

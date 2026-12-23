@@ -43,6 +43,7 @@ Please report it privately, through **Security → Report a vulnerability** on G
 - **It is not a sandbox.** An agent can do what you can do. muxboard shows you its questions and does not answer them.
 - **Output can still lie.** It can look like a prompt, or like an agent's question.
 - **Links inside a folder are followed.** On Windows, making one takes special rights.
+- **WebView2 belongs to Windows.** Windows keeps it up to date, and if it crashes, may tell Microsoft, as your privacy settings say.
 - **The installers are not signed yet.** Compare the download with `SHA256SUMS.txt`.
 
 ## Reviews
