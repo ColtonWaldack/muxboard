@@ -23,6 +23,7 @@ A build of its own keeps its hands off the one you use if `MUXBOARD_DATA_DIR` na
 
 ```sh
 cargo test
+cargo test --release -p muxboard --test window  # that a release lets only the window type
 cd app
 npm test                          # unit tests
 node scripts/gate.mjs             # end to end, against a real daemon and real shells
@@ -30,6 +31,8 @@ node scripts/gate-repos.mjs 1     # the same for branches, worktrees and project
 node scripts/gate-terminal.mjs 2  # and for copy, paste, find, links and settings
 node scripts/perf.mjs 3           # speed with 12 panes
 ```
+
+A debug build takes a client that calls itself `dev` for the window, which is how the tests and the interface checks can type. A release build does not, so `perf.mjs` has a build of its own: `cargo build --profile perf -p muxboard`.
 
 The interface checks run in a headless browser and open no window. They need Edge or Chrome, or `MB_BROWSER` set to another Chromium-based browser.
 

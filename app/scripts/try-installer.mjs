@@ -68,7 +68,6 @@ try {
   await sleep(15_000);
   await until(async () => /idle/.test(list()) || void (await sleep(2000)), "a terminal in the window", 45_000);
   console.log(`it runs:\n${list()}`);
-  run(muxboard, "send", "--pane", /^\s+(\d+)/m.exec(list())[1], "--enter", "git --version");
   // WebView2 goes online by itself if it is let, some of it only after a minute or two.
   for (const end = Date.now() + (windows ? 180_000 : 60_000); Date.now() < end; await sleep(1000)) {
     for (const one of connections()) seen.add(one);

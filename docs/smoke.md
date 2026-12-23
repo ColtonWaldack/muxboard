@@ -1,6 +1,6 @@
 # Smoke checklist
 
-What the automated checks cannot see: the real window in use, and the real desktop. GitHub's machines install every release on Windows and macOS, open the window and run a command in it, but nobody looks at it there. Go through it before calling a version done. Everything else is covered by `cargo test` and the three gates in `app/scripts` (see the README).
+What the automated checks cannot see: the real window in use, and the real desktop. GitHub's machines install every release on Windows and macOS, open the window and a terminal in it, but nobody looks at it there. Go through it before calling a version done. Everything else is covered by `cargo test` and the three gates in `app/scripts` (see the README).
 
 Use a repo you can throw away for the worktree part.
 

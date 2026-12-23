@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{attached_shell, model_where, next_model, ok, open_shell, read_until, type_into, TestDaemon};
+use common::{attached_shell, model_where, next_model, ok, open_shell, type_into, TestDaemon};
 use muxboard_core::ipc::Client;
 use muxboard_core::model::{Id, Model, NeedKind, Node, PaneState};
 use muxboard_core::protocol::Request;
@@ -10,8 +10,6 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
-
-const WAIT: Duration = Duration::from_secs(20);
 
 /// Runs `muxboard` as a script would, with nothing of this process's own muxboard settings.
 fn muxboard(dir: &Path, pane: Option<Id>, args: &[&str], stdin: &str) -> Output {
@@ -89,32 +87,20 @@ fn a_tab_can_be_named_from_a_script() {
 }
 
 #[test]
-fn split_and_tab_run_a_command_and_print_the_new_pane() {
+fn split_and_tab_print_the_new_pane() {
     let (daemon, mut client, pane) = start();
     let workspace = next_model(&mut client).workspaces[0].id.to_string();
-    let program: &[&str] = if cfg!(windows) { &["cmd.exe", "/K", "echo hi"] } else { &["sh", "-c", "echo hi; cat"] };
 
-    let pane = pane.to_string();
-    let split = [&["split", "right", "--pane", &pane, "--"], program].concat();
-    let new: Id = run_ok(&daemon.dir, &split).trim().parse().expect("a pane id");
+    let split = run_ok(&daemon.dir, &["split", "right", "--pane", &pane.to_string()]);
+    let new: Id = split.trim().parse().expect("a pane id");
     let model = model_where(&mut client, |m| m.panes.contains_key(&new));
-    assert_eq!(model.panes[&new].command, program);
+    assert_eq!(model.panes[&new].command, model.panes[&pane].command);
     assert!(matches!(model.workspaces[0].tabs[0].layout, Node::Split { .. }));
 
-    let tab = [&["tab", "new", "--workspace", &workspace, "--name", "servers", "--"], program].concat();
-    let third: Id = run_ok(&daemon.dir, &tab).trim().parse().expect("a pane id");
+    let tab = run_ok(&daemon.dir, &["tab", "new", "--workspace", &workspace, "--name", "servers"]);
+    let third: Id = tab.trim().parse().expect("a pane id");
     let model = model_where(&mut client, |m| m.panes.contains_key(&third));
     assert_eq!(model.workspaces[0].tabs[1].name, "servers");
-}
-
-#[test]
-fn send_types_into_a_pane_and_can_press_enter() {
-    let daemon = TestDaemon::start();
-    let mut client = daemon.client();
-    let pane = attached_shell(&mut client, &daemon.dir);
-    let echo = if cfg!(windows) { "echo ('se'+'nt')" } else { "echo se''nt" };
-    run_ok(&daemon.dir, &["send", "--pane", &pane.to_string(), "--enter", echo]);
-    read_until(&mut client, pane, b"sent", WAIT);
 }
 
 #[test]

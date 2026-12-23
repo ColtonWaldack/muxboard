@@ -8,3 +8,8 @@ default-members = ["crates/core", "crates/cli"]
 version = "0.2.0"
 edition = "2021"
 publish = false
+
+# For app/scripts/perf.mjs, which a release build refuses: see `access` in the daemon.
+[profile.perf]
+inherits = "release"
+debug-assertions = true

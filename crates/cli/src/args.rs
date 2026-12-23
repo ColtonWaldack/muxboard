@@ -8,10 +8,9 @@ pub enum Command {
     Notify { pane: Option<Id>, kind: NeedKind, text: String },
     SetStatus { pane: Option<Id>, key: String, text: String },
     ClearStatus { pane: Option<Id>, key: String },
-    Split { pane: Option<Id>, dir: Dir, command: Vec<String> },
-    NewTab { workspace: Option<Id>, name: Option<String>, command: Vec<String> },
+    Split { pane: Option<Id>, dir: Dir },
+    NewTab { workspace: Option<Id>, name: Option<String> },
     RenameTab { pane: Option<Id>, name: String },
-    Send { pane: Option<Id>, text: String, enter: bool },
     List { json: bool },
     InstallHooks { agent: Agent, dry_run: bool },
     UninstallHooks { agent: Agent },
@@ -32,15 +31,12 @@ Usage: muxboard <command>
                                 done: only until you look (the default)
   status set <key> <text>     Show a short text on a tab's row
   status clear <key>          Remove it
-  split <right|down>          Split a pane, and print the new pane's number
-      -- <command>...           What to run in it, instead of what the split pane runs
-  tab new                     Open a tab, and print its pane's number
+  split <right|down>          Split a pane, and print the new pane's number. It runs what the
+                              split pane runs
+  tab new                     Open a tab with your shell, and print its pane's number
       --name <name>             What to call it
       --workspace <number>      The project it belongs to
-      -- <command>...           What to run in it, instead of your shell
   tab rename [<name>...]      Name a pane's tab. Without a name it goes by its agent's session again
-  send <text>                 Type text into a pane
-      --enter                   Press Enter after it
   list                        List every pane with its number and state
       --json                    With everything there is to know
   hooks install <agent>       Add muxboard's hooks to the settings of claude or codex
@@ -50,8 +46,8 @@ Usage: muxboard <command>
   stop                        End the background process, and with it every terminal
   daemon                      Run the background process that owns the terminals
 
-  --pane <number>             The pane for notify, status, split, tab rename and send,
-                              if not the one it is called from
+  --pane <number>             The pane for notify, status, split and tab rename, if not the one
+                              it is called from
   --                          What follows is text, even if it starts with a dash
   -h, --help                  Show this
   -V, --version               Show the version
@@ -88,19 +84,13 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         },
         "split" => Command::Split {
             pane: line.number("--pane")?,
-            command: std::mem::take(&mut line.rest),
             dir: choose(line.word("right or down")?, [("right", Dir::Right), ("down", Dir::Down)])?,
         },
         "tab" => match line.word("new or rename")?.as_str() {
-            "new" => Command::NewTab {
-                workspace: line.number("--workspace")?,
-                name: line.option("--name")?,
-                command: std::mem::take(&mut line.rest),
-            },
+            "new" => Command::NewTab { workspace: line.number("--workspace")?, name: line.option("--name")? },
             "rename" => Command::RenameTab { pane: line.number("--pane")?, name: line.words()?.join(" ") },
             other => return Err(format!("expected new or rename, not \"{other}\"")),
         },
-        "send" => Command::Send { pane: line.number("--pane")?, enter: line.flag("--enter"), text: line.word("a text")? },
         "list" => Command::List { json: line.flag("--json") },
         "hooks" => match line.word("install, uninstall or show")?.as_str() {
             "install" => Command::InstallHooks { dry_run: line.flag("--dry-run"), agent: line.agent()? },
@@ -215,15 +205,16 @@ mod tests {
     #[test]
     fn what_follows_two_dashes_is_never_an_option() {
         reads(&["notify", "--", "--pane", "-x"], Command::Notify { pane: None, kind: NeedKind::Done, text: "--pane -x".into() });
-        reads(&["send", "--enter", "--", "--help"], Command::Send { pane: None, text: "--help".into(), enter: true });
-        reads(
-            &["split", "right", "--pane", "3", "--", "npm", "--help"],
-            Command::Split { pane: Some(3), dir: Dir::Right, command: vec!["npm".into(), "--help".into()] },
-        );
-        reads(
-            &["tab", "new", "--name", "Logs", "--", "tail", "--", "-f"],
-            Command::NewTab { workspace: None, name: Some("Logs".into()), command: vec!["tail".into(), "--".into(), "-f".into()] },
-        );
+        reads(&["tab", "rename", "--", "a", "--", "--help"], Command::RenameTab { pane: None, name: "a -- --help".into() });
+    }
+
+    /// Any program can call this one, and none may choose what runs in a terminal.
+    #[test]
+    fn nothing_types_or_starts_a_program() {
+        refuses(&["send", "npm test"], "send");
+        refuses(&["split", "right", "--", "npm", "test"], "npm");
+        refuses(&["split", "right", "npm"], "npm");
+        refuses(&["tab", "new", "--", "npm", "test"], "npm");
     }
 
     #[test]
@@ -232,11 +223,12 @@ mod tests {
         reads(&["status", "set", "tests", "2 failing"], Command::SetStatus { pane: None, key: tests.clone(), text: failing });
         reads(&["status", "set", "tests", ""], Command::SetStatus { pane: None, key: tests.clone(), text: "".into() });
         reads(&["status", "clear", "--pane", "3", "tests"], Command::ClearStatus { pane: Some(3), key: tests });
-        reads(&["split", "down"], Command::Split { pane: None, dir: Dir::Down, command: vec![] });
-        reads(&["tab", "new", "--workspace", "7"], Command::NewTab { workspace: Some(7), name: None, command: vec![] });
+        reads(&["split", "down"], Command::Split { pane: None, dir: Dir::Down });
+        reads(&["tab", "new", "--workspace", "7"], Command::NewTab { workspace: Some(7), name: None });
+        reads(&["tab", "new", "--name", "Logs"], Command::NewTab { workspace: None, name: Some("Logs".into()) });
         reads(&["tab", "rename", "Fix", "it"], Command::RenameTab { pane: None, name: "Fix it".into() });
         reads(&["tab", "rename"], Command::RenameTab { pane: None, name: "".into() });
-        reads(&["send", "-"], Command::Send { pane: None, text: "-".into(), enter: false });
+        reads(&["notify", "-"], Command::Notify { pane: None, kind: NeedKind::Done, text: "-".into() });
         reads(&["list"], Command::List { json: false });
         reads(&["list", "--json"], Command::List { json: true });
         reads(&["hooks", "install", "claude", "--dry-run"], Command::InstallHooks { agent: Agent::Claude, dry_run: true });
@@ -248,14 +240,14 @@ mod tests {
 
     #[test]
     fn help_and_version_are_found_wherever_they_are_asked_for() {
-        for line in [&["--help"][..], &["-h"], &["help"], &["help", "split"], &["split", "--help"], &["tab", "-h"], &["send", "--help"]] {
+        for line in [&["--help"][..], &["-h"], &["help"], &["help", "split"], &["split", "--help"], &["tab", "-h"]] {
             reads(line, Command::Help);
         }
         reads(&["--version"], Command::Version);
         reads(&["-V"], Command::Version);
         for name in [
-            "notify", "status set", "status clear", "split", "tab new", "tab rename", "send", "list", "hooks install",
-            "hooks uninstall", "hooks show", "stop",
+            "notify", "status set", "status clear", "split", "tab new", "tab rename", "list", "hooks install", "hooks uninstall",
+            "hooks show", "stop",
         ] {
             assert!(HELP.contains(&format!("\n  {name}")), "{name} is not in the help");
         }
@@ -281,9 +273,6 @@ mod tests {
         refuses(&["status", "clear", "a", "b"], "b");
         refuses(&["split"], "right or down");
         refuses(&["split", "left"], "left");
-        refuses(&["split", "--", "right"], "right or down");
-        refuses(&["send"], "a text");
-        refuses(&["send", "two", "words"], "words");
         refuses(&["list", "--json=1"], "--json=1");
         refuses(&["hooks", "install"], "claude or codex");
         refuses(&["hooks", "install", "aider"], "aider");

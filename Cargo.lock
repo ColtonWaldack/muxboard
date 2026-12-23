@@ -1969,6 +1969,7 @@ name = "muxboard"
 version = "0.2.0"
 dependencies = [
  "interprocess",
+ "libc",
  "muxboard-core",
  "portable-pty",
  "serde",

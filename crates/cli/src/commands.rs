@@ -43,13 +43,13 @@ pub fn clear_status(pane: Option<Id>, key: String) -> Done {
     ask(Request::StatusClear { pane: target(pane, "pane")?, key }).map(drop)
 }
 
-pub fn split(pane: Option<Id>, dir: Dir, command: Vec<String>) -> Done {
-    let command = Some(command).filter(|command| !command.is_empty());
-    print_new_pane(ask(Request::Split { pane: target(pane, "pane")?, dir, command })?)
+pub fn split(pane: Option<Id>, dir: Dir) -> Done {
+    print_new_pane(ask(Request::Split { pane: target(pane, "pane")?, dir, command: None })?)
 }
 
-pub fn new_tab(workspace: Option<Id>, name: Option<String>, command: Vec<String>) -> Done {
-    print_new_pane(ask(Request::NewTab { workspace: target(workspace, "workspace")?, name, command, folder: None })?)
+pub fn new_tab(workspace: Option<Id>, name: Option<String>) -> Done {
+    let workspace = target(workspace, "workspace")?;
+    print_new_pane(ask(Request::NewTab { workspace, name, command: vec![], folder: None })?)
 }
 
 /// Names the tab that a pane is in. Without a name it goes by its agent's session again.
@@ -61,13 +61,6 @@ pub fn rename_tab(pane: Option<Id>, name: String) -> Done {
 fn model() -> Result<Model, String> {
     let data = ask(Request::List)?.ok_or("the daemon sent no list")?;
     serde_json::from_value(data).map_err(|err| err.to_string())
-}
-
-pub fn send(pane: Option<Id>, mut text: String, enter: bool) -> Done {
-    if enter {
-        text.push('\r'); // What the Enter key sends, on every platform.
-    }
-    ask(Request::Send { pane: target(pane, "pane")?, text }).map(drop)
 }
 
 pub fn stop() -> Done {

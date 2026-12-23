@@ -1,6 +1,6 @@
 //! Socket accept loop and the per-client reader and writer threads.
 
-use super::Msg;
+use super::{access, Msg};
 use interprocess::local_socket::{prelude::*, Listener};
 use muxboard_core::ipc::Half;
 use muxboard_core::protocol::{read_frame, write_frame, Frame};
@@ -18,9 +18,10 @@ pub fn accept_loop(listener: Listener, tx: Sender<Msg>) {
             let Ok(stream) = stream else { continue };
             next_client += 1;
             let client = next_client;
+            let window = access::is_window(&stream);
             let (reader, mut writer) = Half::pair(stream);
             let (out, queued) = mpsc::sync_channel::<Frame>(QUEUE);
-            if tx.send(Msg::Connected { client, out }).is_err() {
+            if tx.send(Msg::Connected { client, window, out }).is_err() {
                 return;
             }
             let events = tx.clone();

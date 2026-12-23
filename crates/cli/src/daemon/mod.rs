@@ -1,6 +1,7 @@
 //! The background process. One thread owns all state and handles one message at a time;
 //! every other thread only sends it messages.
 
+mod access;
 mod clients;
 mod files;
 #[cfg(windows)]
@@ -48,7 +49,7 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 pub enum Msg {
-    Connected { client: u64, out: SyncSender<Frame> },
+    Connected { client: u64, window: bool, out: SyncSender<Frame> },
     Frame { client: u64, frame: Frame },
     Gone { client: u64 },
     Output { pane: Id, data: Vec<u8> },
@@ -60,6 +61,8 @@ pub enum Msg {
 struct ClientState {
     out: SyncSender<Frame>,
     hello: bool,
+    /// It is muxboard's own window. Others may do little: see `access`.
+    window: bool,
     subscribed: bool,
     attached: HashMap<Id, Flow>,
 }
@@ -282,8 +285,8 @@ impl Daemon {
 
     fn handle(&mut self, msg: Msg) {
         match msg {
-            Msg::Connected { client, out } => {
-                let state = ClientState { out, hello: false, subscribed: false, attached: HashMap::new() };
+            Msg::Connected { client, window, out } => {
+                let state = ClientState { out, hello: false, window, subscribed: false, attached: HashMap::new() };
                 self.clients.insert(client, state);
             }
             Msg::Gone { client } => self.drop_client(client),
@@ -297,8 +300,15 @@ impl Daemon {
                         self.caught_up(client, pane, bytes);
                     }
                     Some(Envelope { id, request }) => {
-                        let known = self.clients.get(&client).is_some_and(|c| c.hello);
-                        let answer = match if known { self.answer_later(client, id, request) } else { Ok(Some(request)) } {
+                        let (known, window) = self.clients.get(&client).map_or((false, false), |c| (c.hello, c.window));
+                        let left = if !known {
+                            Ok(Some(request)) // Which `request` refuses, unless it is the hello.
+                        } else if window || access::open_to_all(&request) {
+                            self.answer_later(client, id, request)
+                        } else {
+                            Err(access::REFUSED.to_string())
+                        };
+                        let answer = match left {
                             Ok(None) => return,
                             Ok(Some(request)) => self.request(client, request),
                             Err(why) => Err(why),
@@ -308,7 +318,7 @@ impl Daemon {
                     None => self.drop_client(client),
                 },
                 Frame::Input { pane, data } => {
-                    let allowed = self.clients.get(&client).is_some_and(|c| c.hello);
+                    let allowed = self.clients.get(&client).is_some_and(|c| c.hello && c.window);
                     if allowed {
                         self.type_into(pane, data);
                     }
@@ -336,11 +346,16 @@ impl Daemon {
     fn request(&mut self, client: u64, request: Request) -> Answer {
         let hello = self.clients.get(&client).ok_or("unknown client")?.hello;
         match request {
-            Request::Hello { version, .. } => {
+            Request::Hello { version, client: name } => {
                 if version != PROTOCOL_VERSION {
                     return Err(version_mismatch(version));
                 }
-                self.clients.get_mut(&client).ok_or("unknown client")?.hello = true;
+                let state = self.clients.get_mut(&client).ok_or("unknown client")?;
+                state.window |= cfg!(debug_assertions) && name == access::STAND_IN;
+                if name == "app" && !state.window {
+                    return Err("the background process belongs to another copy of muxboard".into());
+                }
+                state.hello = true;
                 self.had_client = true;
                 Ok(Some(json!({ "version": PROTOCOL_VERSION })))
             }
@@ -504,14 +519,6 @@ impl Daemon {
             Request::StatusClear { pane, key } => {
                 self.statuses(pane)?.remove(&key);
                 self.model_dirty = true;
-                Ok(None)
-            }
-            Request::Send { pane, text } => {
-                self.model.panes.get(&pane).ok_or("no such pane")?;
-                if self.panes.get(&pane).is_none_or(|rt| rt.pty.is_none()) {
-                    return Err("nothing is running in that pane".into());
-                }
-                self.type_into(pane, text.into_bytes());
                 Ok(None)
             }
             Request::List => Ok(Some(serde_json::to_value(&self.model).map_err(|err| err.to_string())?)),

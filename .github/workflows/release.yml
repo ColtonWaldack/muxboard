@@ -80,6 +80,10 @@ jobs:
           node scripts/gate.mjs 1
           node scripts/gate-repos.mjs 2
           node scripts/gate-terminal.mjs 3
+      - name: Only the window can type into a release build
+        if: ${{ !inputs.quick }}
+        run: cargo test --release -p muxboard --test window
+        env: *offline
       - run: npm run bundle -- ${{ matrix.bundle }}
         env: *offline
       - name: Install it, open the window and watch the network

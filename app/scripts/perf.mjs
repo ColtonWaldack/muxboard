@@ -1,6 +1,7 @@
 // Measures the spec's limits: 12 panes on screen, first idle, then with 4 of them printing as
 // fast as they can while something is typed in a fifth. Takes about a minute.
-//   cargo build --release -p muxboard, then:  node scripts/perf.mjs 5
+//   cargo build --profile perf -p muxboard, then:  node scripts/perf.mjs 5
+// That is a release build which lets the headless browser stand in for the window.
 //
 // The page runs in a headless browser and reaches the daemon through the dev server, which adds
 // a few milliseconds to what the app needs.
@@ -11,8 +12,8 @@ import { join } from "node:path";
 import { app, sleep } from "./browser.mjs";
 
 const windows = process.platform === "win32";
-const release = join(app, "../target/release", windows ? "muxboard.exe" : "muxboard");
-if (existsSync(release)) process.env.MB_MUXBOARD ??= release;
+const fast = join(app, "../target/perf", windows ? "muxboard.exe" : "muxboard");
+if (existsSync(fast)) process.env.MB_MUXBOARD ??= fast;
 const { check, daemon, front, gate, page, paneCount, prompt, shows, tool } = await import("./live.mjs");
 
 const mb = (bytes) => Math.round(bytes / 1024 / 1024);
