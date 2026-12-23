@@ -79,7 +79,7 @@ fn is_same(a: &Path, b: &Path) -> bool {
 fn branch_in(head: &str) -> Option<String> {
     let head = head.trim();
     match head.strip_prefix("ref: ") {
-        // Repos in the reftable format keep this placeholder here and show no branch.
+        // What repos in the reftable format have here. They show no branch.
         Some("refs/heads/.invalid") => None,
         Some(name) => Some(name.strip_prefix("refs/heads/").unwrap_or(name).to_string()),
         None => head.get(..7).map(str::to_string),

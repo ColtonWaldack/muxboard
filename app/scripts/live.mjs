@@ -1,6 +1,6 @@
-// What the gates share: a real daemon in a folder of its own, the interface in a headless
-// browser connected to it, and ways to use both. Several gates can run at once if each gets
-// its own number:  node scripts/gate.mjs 2
+// What the interface checks share: a real daemon in a folder of its own, the interface in a headless
+// browser connected to it, and ways to use both. Several can run at once if each gets
+// its own number:  node scripts/check-panes.mjs 2
 
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -13,7 +13,7 @@ export const windows = process.platform === "win32";
 const mac = process.platform === "darwin";
 export const prompt = windows ? "PS " : mac ? "%" : "$";
 /** A folder for this run, removed afterwards. */
-export const root = mkdtempSync(join(tmpdir(), "mb-gate-"));
+export const root = mkdtempSync(join(tmpdir(), "mb-check-"));
 /** The daemon's data folder. */
 export const data = join(root, "data");
 mkdirSync(data);
@@ -27,17 +27,22 @@ if (mac) {
   process.env.ZDOTDIR = join(root, "zsh");
 }
 
+/** What stands in for the settings of the agents on this computer, which no check may touch. */
+export const agents = { claude: join(root, "claude"), codex: join(root, "no-codex") };
+mkdirSync(agents.claude);
+writeFileSync(join(agents.claude, "settings.json"), "{}\n");
+
 // MB_MUXBOARD names another build.
 const muxboard = process.env.MB_MUXBOARD ?? join(app, "../target/debug", windows ? "muxboard.exe" : "muxboard");
 export const daemon = spawn(muxboard, ["daemon"], {
-  env: { ...process.env, MUXBOARD_DATA_DIR: data }, windowsHide: true, stdio: "ignore",
+  env: { ...process.env, MUXBOARD_DATA_DIR: data, CLAUDE_CONFIG_DIR: agents.claude, CODEX_HOME: agents.codex }, windowsHide: true, stdio: "ignore",
 });
 process.on("exit", () => daemon.kill());
 const slot = Number(process.argv[2] ?? 0);
 const [vite, browser] = await Promise.all([startVite(1440 + slot, { MB_LIVE_DIR: data }), startBrowser(9440 + slot)]);
 export const page = browser;
 if (mac) {
-  // The gates press the keys of Windows. On a Mac the same actions have others.
+  // The checks press the keys of Windows. On a Mac the same actions have others.
   const [there, here] = [defaults("windows"), defaults("macos")];
   const same = { "ctrl+shift+c": "cmd+c", "ctrl+v": "cmd+v" };
   for (const [action, chord] of Object.entries(there)) if (chord && here[action]) same[chord] = here[action];
@@ -56,7 +61,7 @@ export async function check(what, run) {
     passed++;
     console.log(`ok    ${what}`);
   } catch (error) {
-    await page.shot(join(tmpdir(), `mb-gate-failure-${slot}.png`)).catch(() => {});
+    await page.shot(join(tmpdir(), `mb-check-failure-${slot}.png`)).catch(() => {});
     const state = await page.eval("JSON.stringify({ front: muxboard.front(), model: muxboard.model() })").catch(() => "?");
     throw new Error(`${what}: ${error.message}\n${state}`);
   }
@@ -92,11 +97,12 @@ export function tool(pane, args, input = {}) {
 }
 
 /** Runs all the checks, then stops and removes everything. */
-export async function gate(checks) {
+export async function runChecks(checks) {
   try {
     await page.goto(url);
     await checks();
-    const complaints = [...new Set(page.complaints)].filter((text) => !text.includes("[vite]") && !text.startsWith("task queue exceeded")) // What xterm.js says on a slow machine.;
+    // The second is what xterm.js says on a slow machine.
+    const complaints = [...new Set(page.complaints)].filter((text) => !text.includes("[vite]") && !text.startsWith("task queue exceeded"));
     await check("the page logged no errors or warnings", async () => {
       if (complaints.length) throw new Error(complaints.join("\n"));
     });

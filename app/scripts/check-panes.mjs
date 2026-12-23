@@ -1,11 +1,11 @@
 // End-to-end check of the interface against a real daemon and real shells, in a headless
-// browser. Build the daemon first (cargo build -p muxboard), then:  node scripts/gate.mjs
+// browser. Build the daemon first (cargo build -p muxboard), then:  node scripts/check-panes.mjs
 
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { sleep, until } from "./browser.mjs";
-import { check, daemon, front, gate, model, page, paneCount, prompt, root, runs, shows, sidebar, tab, tool, url, windows } from "./live.mjs";
+import { check, daemon, front, model, page, paneCount, prompt, root, runChecks, runs, shows, sidebar, tab, tool, url, windows } from "./live.mjs";
 
 const second = join(root, "second-folder");
 const third = join(root, "third-folder");
@@ -16,11 +16,11 @@ const row = "document.querySelector('.ws.on')";
 const stateOf = (pane) => `${model}.panes.find((p) => p.id === ${pane}).state`;
 
 let one, two, three;
-await gate(async () => {
+await runChecks(async () => {
   await check("the first start opens a shell in the home folder", async () => {
     one = await page.until("muxboard.front()", "a focused pane");
     await shows(one, prompt, 30_000);
-    await runs(one, "gate", "-one");
+    await runs(one, "typed", "-one");
   });
 
   await check("split right by key gives a second shell that has the keyboard", async () => {
@@ -28,8 +28,8 @@ await gate(async () => {
     await paneCount(2);
     two = await page.until(`muxboard.front() !== ${one} && muxboard.front()`, "focus on the new pane");
     await shows(two, prompt, 30_000);
-    await runs(two, "gate", "-two");
-    if (await page.eval(`muxboard.panes.term(${one}).text().includes("gate-two")`)) throw new Error("typed into both panes");
+    await runs(two, "typed", "-two");
+    if (await page.eval(`muxboard.panes.term(${one}).text().includes("typed-two")`)) throw new Error("typed into both panes");
   });
 
   await check("split down from the palette", async () => {
@@ -85,7 +85,7 @@ await gate(async () => {
     hook(three, "Stop", { last_assistant_message: "**All** tests pass.\n\nMore.", background_tasks: [] });
     await page.until(`${row}.querySelector(".l2").textContent === "All tests pass."`, "the summary on the row");
     await page.click(`[data-pane="${three}"] .host`);
-    await page.until(`${stateOf(three)} === "idle" && document.querySelector(".foot").hidden`, "nothing left to do");
+    await page.until(`${stateOf(three)} === "idle" && document.querySelector(".foot .n").hidden`, "nothing left to do");
     await page.press("escape"); // Clears the "1" typed at the shell.
     await page.press("alt+left");
   });
@@ -106,7 +106,7 @@ await gate(async () => {
     await page.until(`${row}.querySelector(".chip")?.textContent === "2 failing"`, "the chip");
     for (const pane of [two, three]) await page.click(`[data-pane="${pane}"] .host`);
     await page.click(`[data-pane="${one}"] .host`);
-    await page.until("document.querySelector('.foot').hidden", "nothing left to do");
+    await page.until("document.querySelector('.foot .n').hidden", "nothing left to do");
   });
 
   await check("a pane that shrinks does not cover the one beside it", async () => {
@@ -160,7 +160,7 @@ await gate(async () => {
   };
   const reads = (text) => page.until(`${sidebar} === ${JSON.stringify(text)}`, `the sidebar to read "${text}"`)
     .catch(async (error) => { throw new Error(`${error.message}; it reads "${await page.eval(sidebar)}"`); });
-  const rowOf = (name) => page.eval(`(() => { const el = [...document.querySelectorAll('.ws, .folder')].find((r) => r.querySelector('.name').textContent === ${JSON.stringify(name)}); document.querySelector('[data-gate]')?.removeAttribute('data-gate'); el.dataset.gate = ''; })()`).then(() => "[data-gate]");
+  const rowOf = (name) => page.eval(`(() => { const el = [...document.querySelectorAll('.ws, .folder')].find((r) => r.querySelector('.name').textContent === ${JSON.stringify(name)}); document.querySelector('[data-here]')?.removeAttribute('data-here'); el.dataset.here = ''; })()`).then(() => "[data-here]");
   const menu = async (name, choice) => {
     await page.clickAt(await page.middle(await rowOf(name)), { button: "right" });
     await page.until("document.querySelector('.menu[open]')", "the menu");
@@ -250,7 +250,7 @@ await gate(async () => {
 
   await check("a new tab in a folder stays there, and the number keys follow the sidebar", async () => {
     await page.hover(await page.middle(await rowOf("Code review")));
-    await page.click('[data-gate] [data-tool="plus"]');
+    await page.click('[data-here] [data-tool="plus"]');
     await reads(` | Code review: third-folder, second-folder, second-folder | Base: ${home}`);
     await page.click(".ws.on .name", 2);
     await rename("extra");
@@ -295,7 +295,7 @@ await gate(async () => {
     await page.goto(url);
     await reads(`${home} | Code review: third-folder, second-folder`);
     await paneCount(2);
-    await shows(two, "gate-two");
+    await shows(two, "typed-two");
     await shows(one, "after-click");
     await page.until(`muxboard.front() === ${two}`, "the same pane in front");
     await runs(two, "after", "-reload");

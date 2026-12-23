@@ -29,6 +29,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn with_repo() -> (TestDaemon, Client, PathBuf) {
     let daemon = TestDaemon::start();
     std::fs::write(daemon.dir.join("config.json"), json!({ "shell": plain_shell() }).to_string()).unwrap();
+    let client = daemon.client(); // Before git, which can take longer than the daemon waits for someone.
     let repo = daemon.dir.canonicalize().unwrap().join("app");
     let repo = PathBuf::from(repo.to_string_lossy().trim_start_matches(r"\\?\"));
     std::fs::create_dir(&repo).unwrap();
@@ -39,7 +40,6 @@ fn with_repo() -> (TestDaemon, Client, PathBuf) {
     std::fs::write(repo.join("file.txt"), "one\n").unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "first"]);
-    let client = daemon.client();
     (daemon, client, repo)
 }
 

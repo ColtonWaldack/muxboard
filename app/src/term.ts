@@ -38,6 +38,7 @@ export type Look = { fontFamily: string; fontSize: number; scrollback: number };
 const MONO = '"SF Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace';
 let look: Look = { fontFamily: "", fontSize: 13, scrollback: 10_000 };
 let mac = false;
+const fonts = (): string => (look.fontFamily ? `${look.fontFamily}, ${MONO}` : MONO);
 
 /** Call before the first terminal is made. */
 export function setUp(platform: string, wanted: Look): void {
@@ -45,10 +46,10 @@ export function setUp(platform: string, wanted: Look): void {
   look = wanted;
 }
 
-/** Changes the size of the text in every terminal. */
-export function setFontSize(size: number): void {
-  look = { ...look, fontSize: size };
-  open.forEach((view) => view.resizeText());
+/** Changes how every terminal looks, those that are open and those to come. */
+export function setLook(wanted: Look): void {
+  look = wanted;
+  open.forEach((view) => view.relook());
 }
 
 /** Output is reported as dealt with in portions of this size. The daemon allows 1 MB to be open. */
@@ -88,7 +89,7 @@ export class TermView {
     this.#pane = pane;
     this.#onFocus = onFocus;
     this.#term = new Terminal({
-      fontFamily: look.fontFamily ? `${look.fontFamily}, ${MONO}` : MONO,
+      fontFamily: fonts(),
       fontSize: look.fontSize,
       lineHeight: 1.2,
       scrollback: look.scrollback,
@@ -214,8 +215,8 @@ export class TermView {
     this.#find.open();
   }
 
-  resizeText(): void {
-    this.#term.options.fontSize = look.fontSize;
+  relook(): void {
+    Object.assign(this.#term.options, { fontFamily: fonts(), fontSize: look.fontSize, scrollback: look.scrollback });
     this.#refit();
   }
 
@@ -230,7 +231,7 @@ export class TermView {
     this.host.remove();
   }
 
-  // The rest is for checks (scripts/gate.mjs).
+  // The rest is for checks (scripts/check-panes.mjs).
 
   /** The text in scrollback and on screen. */
   text(): string {
@@ -246,9 +247,9 @@ export class TermView {
     return this.#lines(this.#term.buffer.active.baseY);
   }
 
-  get look(): { fontSize: number; scrollback: number } {
-    const { fontSize, scrollback } = this.#term.options;
-    return { fontSize: fontSize!, scrollback: scrollback! };
+  get look(): Look {
+    const { fontFamily, fontSize, scrollback } = this.#term.options;
+    return { fontFamily: fontFamily!, fontSize: fontSize!, scrollback: scrollback! };
   }
 
   get size(): { cols: number; rows: number } {
@@ -373,10 +374,9 @@ export class TermView {
   /**
    * Makes a full-screen program repaint, by changing its size and putting it back.
    * The pause matters: sent together, the program sees only the final size, which is the
-   * one it already had, while the Windows console has shifted its screen by a line.
+   * one it already had, while the Windows console has shifted its screen by a line. A very slow
+   * program can still miss the first change, and is repainted by the next real resize.
    */
-  // A fixed pause. A very slow program could still miss the first change; the next
-  // real resize repaints it.
   #nudge(): void {
     this.#sendSize(-1);
     setTimeout(() => this.#sendSize(), NUDGE_PAUSE_MS);

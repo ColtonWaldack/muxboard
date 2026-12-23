@@ -1,5 +1,5 @@
 // Records the README's GIFs from the real interface showing the sample scene:
-//   node scripts/demo.mjs <folder> [attention] [folders] [worktree]
+//   node scripts/demo.mjs <folder> [attention] [folders] [worktree] [settings]
 // Frame by frame, with a clock of its own, so they do not depend on how fast this computer is.
 // Needs ffmpeg on the PATH.
 
@@ -248,6 +248,32 @@ const scenes = {
     await keys("cmd+shift+p", "⌘ ⇧ P");
     await typing("test", 110);
     await hold(1900);
+  },
+
+  /** A larger text that shows at once, an agent connected, and a new key. */
+  async settings() {
+    await fitting();
+    await hold(400);
+    await keys("cmd+,", "⌘ ,", () => page.until("document.querySelector('.set[open]')", "the dialog"));
+    for (const size of ["14", "15", "16"]) {
+      await click(await page.middle("#set-size"), 3);
+      await page.eval(`document.querySelector("#set-size").select()`);
+      await typing(size, 90);
+      await page.press("enter");
+      await sleep(150);
+      await hold(300);
+    }
+    await hold(500);
+    await click(await row("Agents"));
+    await hold(500);
+    await click(await page.middle("#set-codex"));
+    await hold(900);
+    await click(await row("Keys"));
+    await hold(500);
+    await click(await page.middle("[data-key=new_folder]"));
+    await hold(500);
+    await keys("alt+cmd+n", "⌥ ⌘ N");
+    await hold(1800);
   },
 };
 

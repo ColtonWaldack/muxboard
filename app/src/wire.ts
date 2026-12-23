@@ -8,7 +8,7 @@ export type ServerMsg = Reply | { type: "model"; model: Model } | { type: "disco
 
 export type Environment = { home: string; platform: string };
 
-/** The user's settings. Mirrors `Config` in crates/core/src/config.rs, as far as it matters here. */
+/** The user's settings. Mirrors `Config` in crates/core/src/config.rs, which says what they mean. */
 export type Config = {
   keymap: Record<string, string | null>;
   notification_sound: boolean;
@@ -17,6 +17,17 @@ export type Config = {
   font_size: number;
   ui_zoom: number;
   scrollback: number;
+  shell: string[];
+  editor: string[];
+  shell_integration: boolean;
+};
+
+/** An agent that can tell muxboard what it is doing. */
+export type AgentLink = {
+  agent: string;
+  /** Whether it does. Null if it cannot be asked to, for the reason in `note`. */
+  connected: boolean | null;
+  note: string | null;
 };
 
 export type Settings = {
@@ -30,6 +41,7 @@ export type Settings = {
 /** Used only when there is no background process to ask. */
 export const DEFAULT_CONFIG: Config = {
   keymap: {}, notification_sound: false, start: [], font_family: "", font_size: 13, ui_zoom: 1, scrollback: 10_000,
+  shell: [], editor: [], shell_integration: true,
 };
 
 export type Handlers = {

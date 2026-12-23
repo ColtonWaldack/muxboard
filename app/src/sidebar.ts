@@ -1,4 +1,4 @@
-// The sidebar: folders with the tabs in them, and the "needs you" footer.
+// The sidebar: folders with the tabs in them, and below them who needs you and the settings.
 
 import { h, icon } from "./dom.ts";
 import type { Id, Model } from "./model.ts";
@@ -21,6 +21,9 @@ export type SidebarHooks = {
   newFolder(): void;
   openProject(): void;
   jump(): void;
+  /** The key that jumps, if there is one. */
+  jumpKey(): string | undefined;
+  settings(): void;
   /** Renaming is over, so the keyboard can go back to the terminal. */
   renamed(): void;
 };
@@ -45,7 +48,7 @@ export class Sidebar {
   readonly #list = h("div", { class: "list" });
   readonly #drop = h("div", { class: "drop", hidden: true });
   readonly #count = h("button", { class: "n", tabindex: -1 });
-  readonly #foot: HTMLElement;
+  readonly #jumpKey = h("kbd");
   #drawn = "";
   #dragging = false;
   #renaming = false;
@@ -55,12 +58,12 @@ export class Sidebar {
   /** A folder to name as soon as it shows up. */
   #unnamed: Id | null = null;
 
-  constructor(hooks: SidebarHooks, jumpKey: string | null) {
+  constructor(hooks: SidebarHooks) {
     this.#hooks = hooks;
     this.#count.addEventListener("click", () => hooks.jump());
-    this.#foot = h("div", { class: "foot", hidden: true }, this.#count, jumpKey && h("kbd", {}, jumpKey));
+    const settings = h("button", { class: "settings", title: "Settings", "aria-label": "Settings", tabindex: -1, onclick: () => hooks.settings() }, icon("gear"));
     this.el = h("aside", { class: "side", "aria-label": "Tabs" },
-      h("div", { class: "lights", "data-tauri-drag-region": true }), this.#list, this.#foot);
+      h("div", { class: "lights", "data-tauri-drag-region": true }), this.#list, h("div", { class: "foot" }, this.#count, this.#jumpKey, settings));
     this.#list.addEventListener("pointerdown", (event) => this.#press(event));
     this.#list.addEventListener("contextmenu", (event) => {
       const tab = element(event.target)?.closest<HTMLElement>(".ws");
@@ -111,11 +114,13 @@ export class Sidebar {
       clearInterval(this.#turning);
       const spinners = this.#list.querySelectorAll<HTMLElement>(".spin");
       if (spinners.length > 0) this.#turning = window.setInterval(() => spinners.forEach((one) => { one.style.transform = angle(); }), STEP_MS);
-
-      const count = needCount(model);
-      this.#foot.hidden = count === 0;
-      this.#count.replaceChildren(h("span", { class: "dot" }), count === 1 ? "1 needs you" : `${count} need you`);
     }
+    const count = needCount(model);
+    const key = this.#hooks.jumpKey();
+    this.#count.hidden = count === 0;
+    this.#jumpKey.hidden = count === 0 || !key;
+    this.#count.replaceChildren(h("span", { class: "dot" }), count === 1 ? "1 needs you" : `${count} need you`);
+    this.#jumpKey.textContent = key ?? "";
     if (this.#unnamed !== null && this.#list.querySelector(`.folder[data-id="${this.#unnamed}"]`)) {
       const folder = this.#unnamed;
       this.#unnamed = null;
@@ -217,7 +222,7 @@ export class Sidebar {
 
   // Followed with pointer events rather than HTML drag and drop, which the Windows webview gives
   // up so that files dropped on a terminal can report their path.
-  // The list does not scroll while something is dragged. Add that if long lists need it.
+  // The list does not scroll while something is dragged.
   #press(down: PointerEvent): void {
     const target = element(down.target);
     if (down.button !== 0 || !target || target.closest("button, input")) return;

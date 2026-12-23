@@ -49,8 +49,8 @@ fn find_project(folder: &str) -> Result<Option<Found>, String> {
     Ok(None)
 }
 
-/// Reads the branches of folders, one after the other, on a thread of its own.
-// One thread for all, so a WSL distribution that is starting holds up the others.
+/// Reads the branches of folders, one after the other, on a thread of its own. So a WSL
+/// distribution that is still starting holds up the others.
 pub fn follow_branches(events: Sender<Msg>) -> Sender<Vec<String>> {
     let (ask, asked) = mpsc::channel::<Vec<String>>();
     std::thread::spawn(move || {

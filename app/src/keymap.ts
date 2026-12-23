@@ -115,6 +115,27 @@ export function resolve(
   return { bindings, problems };
 }
 
+/**
+ * The user's overrides after giving an action another chord, or none. If a second action had
+ * that chord it is left without one, and named in `taken`.
+ */
+export function rebind(
+  platform: string, overrides: Record<string, string | null>, action: ActionId, chord: string | null,
+): { keymap: Record<string, string | null>; taken: ActionId | null } {
+  const base = defaults(platform);
+  const keymap = { ...overrides };
+  const set = (id: ActionId, wanted: string | null) => {
+    if (wanted === (base[id] && parseChord(base[id]))) delete keymap[id];
+    else keymap[id] = wanted;
+  };
+  const wanted = chord && parseChord(chord);
+  const had = wanted ? resolve(platform, overrides).bindings.get(wanted) : undefined;
+  const taken = had && had !== action ? had : null;
+  if (taken) set(taken, null);
+  set(action, wanted);
+  return { keymap, taken };
+}
+
 const MAC_SYMBOLS: Record<string, string> = {
   ctrl: "⌃", alt: "⌥", shift: "⇧", cmd: "⌘", left: "←", right: "→", up: "↑", down: "↓", tab: "⇥", enter: "↵",
 };

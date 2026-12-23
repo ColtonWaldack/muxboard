@@ -7,9 +7,10 @@ use crate::attention::AgentEvent;
 use crate::model::{Dir, Id, Model, NeedKind};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::io::{self, Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 
 const KIND_CONTROL: u8 = 1;
@@ -201,8 +202,14 @@ pub enum Request {
     ClearHistory { pane: Id },
     /// Replies with the user's settings as they are now.
     Settings,
+    /// Changes some of the settings and replies like `Settings`.
+    ChangeSettings { changes: Map<String, Value> },
     /// Makes sure there is a settings file and replies with its path.
     SettingsFile,
+    /// Replies with the agents that can report to muxboard, and which of them do.
+    Agents,
+    /// Adds muxboard's hooks to an agent's own settings, or takes them out. Replies like `Agents`.
+    ConnectAgent { agent: String, on: bool },
     /// Finds which of these names, as they stand in a pane's output, are files or folders.
     FindPaths { pane: Id, names: Vec<String> },
 }
@@ -357,7 +364,7 @@ mod tests {
 
     #[test]
     fn a_daemon_of_another_version_can_be_told_apart() {
-        assert_eq!(version_spoken(&version_mismatch(7)), Some(PROTOCOL_VERSION));
+        assert_eq!(version_spoken(&version_mismatch(1)), Some(PROTOCOL_VERSION));
         // Word for word what the versions before this one say.
         let old = "protocol version mismatch: the daemon speaks 2, the client 4";
         assert_eq!(version_spoken(old), Some(2));

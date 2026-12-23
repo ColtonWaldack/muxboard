@@ -1,11 +1,11 @@
 // End-to-end check of everyday terminal use: copy, paste, find, zoom, links, dropped files,
 // settings. Build the daemon first (cargo build -p muxboard), then:
-//   node scripts/gate-terminal.mjs 4
+//   node scripts/check-terminal.mjs 4
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { sleep, until } from "./browser.mjs";
-import { check, data, front, gate, page, paneCount, prompt, root, runs, shows, url, windows } from "./live.mjs";
+import { agents, check, data, front, page, paneCount, prompt, root, runChecks, runs, shows, url, windows } from "./live.mjs";
 
 const work = join(root, "work place");
 mkdirSync(join(work, "src"), { recursive: true });
@@ -31,10 +31,17 @@ const print = (text) => enter(windows ? `echo '${text}'` : `echo '${text}'`);
 const clipboard = () => page.eval("navigator.clipboard.readText()");
 const opened = () => page.eval("window.opened ?? []");
 const config = (text) => writeFileSync(join(data, "config.json"), text);
+const saved = () => JSON.parse(readFileSync(join(data, "config.json"), "utf8"));
+/** Replaces what is in a field of the settings dialog. */
+const fill = async (field, text) => {
+  await page.eval(`document.querySelector("${field}").select()`);
+  await page.type(text);
+  await page.press("enter");
+};
 /** What happens when you come back to the window, for example from an editor. */
 const comeBack = () => page.eval("void dispatchEvent(new Event('focus'))");
 
-await gate(async () => {
+await runChecks(async () => {
   let pane;
   await page.send("Browser.grantPermissions", { permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
 
@@ -239,13 +246,98 @@ await gate(async () => {
     if (await page.eval(text)) throw new Error("it was shown again");
   });
 
-  await check("the settings file opens from the palette, and is made if there is none", async () => {
+  await check("a change in the settings dialog applies at once and is saved", async () => {
     rmSync(join(data, "config.json"));
     await comeBack();
-    await page.until(`window.muxboard && ${term(pane)}?.look.fontSize === 13`, "the default size");
+    await page.until(`${term(pane)}?.look.fontSize === 13`, "the default size");
+    await page.press("ctrl+=");
     await page.press("ctrl+,");
+    await page.until("document.querySelector('.set[open]')", "the dialog");
+    await fill("#set-size", "17");
+    await page.until(`${term(pane)}.look.fontSize === 17`, "that very size");
+    await fill("#set-size", "900");
+    await page.until("document.querySelector('#set-size').value === '72'", "the largest there is");
+    await fill("#set-size", "15");
+    await page.until(`${term(pane)}.look.fontSize === 15`, "the size");
+    await fill("#set-font", "Courier New");
+    await page.until(`${term(pane)}.look.fontFamily.startsWith("Courier New")`, "the font");
+    await page.click("[data-page=terminal]");
+    const mistake = "document.querySelector('.set .problem').textContent";
+    await fill("#set-editor", '"my editor');
+    await page.until(`${mistake}.includes("quote")`, "what is wrong");
+    await fill("#set-editor", '"my editor" --at {line} {file}');
+    await page.until(`${mistake} === ""`, "nothing to be wrong");
+    await page.click("#set-integration");
+    await until(() => saved().shell_integration === false, "it to be saved");
+    const { font_size, font_family, editor, ...others } = saved();
+    const wanted = { font_size: 15, font_family: "Courier New", editor: ["my editor", "--at", "{line}", "{file}"] };
+    if (JSON.stringify({ font_size, font_family, editor }) !== JSON.stringify(wanted) || Object.keys(others).length !== 1) {
+      throw new Error(`saved ${JSON.stringify(saved())}`);
+    }
+  });
+
+  await check("what a new worktree can start with is a list to edit", async () => {
+    await page.click("[data-page=agents]");
+    await page.click(".starts > .btn");
+    await page.type("Aider");
+    await page.press("tab");
+    await page.type("aider --dark");
+    await page.press("enter");
+    await until(() => saved().start?.at(-1).command === "aider --dark", "the new line");
+    await page.click(".starts .dismiss");
+    await until(() => saved().start.length === 2, "one line less");
+    if (saved().start.map(({ name }) => name).join() !== "Codex,Aider") throw new Error(JSON.stringify(saved().start));
+  });
+
+  await check("an agent is connected and disconnected with a switch", async () => {
+    const hooks = () => readFileSync(join(agents.claude, "settings.json"), "utf8").includes("UserPromptSubmit");
+    await page.click("#set-claude");
+    await page.until("document.querySelector('#set-claude:checked:enabled')", "it to be on");
+    if (!hooks()) throw new Error("there are no hooks");
+    await page.click("#set-claude");
+    await page.until("document.querySelector('#set-claude:not(:checked):enabled')", "it to be off");
+    if (hooks()) throw new Error("the hooks are still there");
+    if (!(await page.eval("document.querySelector('#set-codex').disabled"))) throw new Error("it offers an agent that is not there");
+  });
+
+  await check("a key is changed by pressing it, and taken from what had it", async () => {
+    const choose = async (name, id) => { // The list is longer than what is on screen.
+      await fill("#set-filter", name);
+      await page.click(`[data-key=${id}]`);
+    };
+    await page.click("[data-page=keys]");
+    await choose("find", "find");
+    await page.press("ctrl+shift+g");
+    await until(() => saved().keymap?.find === "ctrl+shift+g", "the new key");
+    await choose("new folder", "new_folder");
+    await page.press("shift+g"); // Would make it impossible to type.
+    await page.until("document.querySelector('.set [role=status]').textContent.startsWith('That needs')", "why not");
+    await page.press("ctrl+shift+g");
+    await until(() => saved().keymap.new_folder === "ctrl+shift+g", "the key");
+    if (saved().keymap.find !== null) throw new Error("two actions have the same key");
+    await page.until("document.querySelector('.set [role=status]').textContent.includes('Find')", "what lost it");
+    await page.click("[data-key=new_folder]");
+    await page.press("escape");
+    if (!(await page.eval("document.querySelector('.set[open]') !== null"))) throw new Error("Escape closed the dialog");
+    await page.press("backspace"); // Nothing is waiting for a key any more.
+    if (saved().keymap.new_folder !== "ctrl+shift+g") throw new Error("the key is gone");
+    await fill("#set-filter", "find");
+    await page.click(".keys [aria-label='Reset Find']");
+    await until(() => !("find" in saved().keymap), "the default to be back");
+    await page.press("escape");
+    await page.until("!document.querySelector('dialog')", "no dialog");
+    await page.press("ctrl+shift+f");
+    await page.until("document.activeElement.closest('.find')", "find on its own key");
+    await page.press("escape");
+  });
+
+  await check("the settings file opens from the dialog, and is made if there is none", async () => {
+    rmSync(join(data, "config.json"));
+    await page.click(".foot .settings");
+    await page.until("document.querySelector('.set[open]')", "the dialog");
+    await page.click(".set .file");
     await page.until("window.opened?.at(-1)?.path.endsWith('config.json')", "the file to open");
-    if (!existsSync(join(data, "config.json")) || !readFileSync(join(data, "config.json"), "utf8").includes("font_size")) throw new Error("no settings file");
+    if (saved().font_size !== 13) throw new Error("no settings file");
     await page.press("ctrl+shift+e");
     await page.until(`window.opened.at(-1).path === ${JSON.stringify(work)}`, "the folder to open");
   });

@@ -40,7 +40,7 @@ export async function startVite(port, env = {}) {
 const MODIFIER = { alt: 1, ctrl: 2, cmd: 4, shift: 8 };
 const KEYS = {
   "=": ["Equal", 187], "-": ["Minus", 189], left: ["ArrowLeft", 37], up: ["ArrowUp", 38], right: ["ArrowRight", 39],
-  down: ["ArrowDown", 40], ",": ["Comma", 188], tab: ["Tab", 9], enter: ["Enter", 13], escape: ["Escape", 27],
+  down: ["ArrowDown", 40], ",": ["Comma", 188], tab: ["Tab", 9], enter: ["Enter", 13], escape: ["Escape", 27], backspace: ["Backspace", 8],
 };
 
 export async function startBrowser(port, scale = 1) {

@@ -11,13 +11,14 @@ import { type Choice, openMenu } from "./menu.ts";
 import type { Dir, Folder, Id, Model, Repo, Tab, Workspace } from "./model.ts";
 import { type Item, openPalette } from "./palette.ts";
 import { Panes } from "./panes.ts";
+import { showSettings } from "./settings.ts";
 import { Sidebar } from "./sidebar.ts";
 import {
   announcements, displayPath, focusIn, isRunning, longestWaiting, moveTab, nearest, order, panesOf, type Place, placeOf, tabTitle, tabWith, whereOf,
 } from "./status.ts";
 import "./styles.css";
-import { setFontSize, setUp, type TermView } from "./term.ts";
-import { DEFAULT_CONFIG, type Handlers, type Request, type Settings } from "./wire.ts";
+import { type Look, setLook, setUp, type TermView } from "./term.ts";
+import { type AgentLink, type Config, DEFAULT_CONFIG, type Handlers, type Request, type Settings } from "./wire.ts";
 import { askApproval, askNewWorktree, type ProjectFile } from "./worktrees.ts";
 
 const { home, platform } = await backend.environment();
@@ -36,7 +37,7 @@ try {
   if (/another copy/.test(String(error))) await replaceDaemon("Another copy of muxboard is running", "belongs to that copy");
   failure = error;
 }
-const { config } = settings;
+let { config } = settings;
 backend.setZoom(config.ui_zoom);
 
 /** Offers to end a background process that refuses this window. Ends in a new page or no window. */
@@ -51,7 +52,7 @@ async function replaceDaemon(title: string, why: string): Promise<never> {
   return new Promise(() => {});
 }
 
-const { bindings, problems } = resolve(platform, config.keymap);
+let { bindings, problems } = resolve(platform, config.keymap);
 const keyFor = (action: ActionId): string | undefined => {
   const chord = [...bindings].find(([, bound]) => bound === action)?.[0];
   return chord && keyLabel(chord, platform);
@@ -59,13 +60,26 @@ const keyFor = (action: ActionId): string | undefined => {
 
 /** Steps that the text was made larger or smaller by, on top of the size in the settings. */
 let zoom = Number(localStorage.getItem("zoom")) || 0;
-const fontSize = (): number => Math.min(72, Math.max(6, config.font_size + zoom));
-setUp(platform, { fontFamily: config.font_family, fontSize: fontSize(), scrollback: config.scrollback });
+const look = (): Look => ({
+  fontFamily: config.font_family, fontSize: Math.min(72, Math.max(6, config.font_size + zoom)), scrollback: config.scrollback,
+});
+setUp(platform, look());
 
 function setZoom(steps: number): void {
   zoom = steps;
   localStorage.setItem("zoom", String(steps));
-  setFontSize(fontSize());
+  setLook(look());
+}
+
+/** Puts changed settings to use. */
+function apply(now: Config): void {
+  if (JSON.stringify(now) === JSON.stringify(config)) return;
+  config = now;
+  backend.setZoom(config.ui_zoom);
+  ({ bindings, problems } = resolve(platform, config.keymap));
+  setLook(look());
+  labelEmpty();
+  render();
 }
 
 let model: Model | null = null;
@@ -143,16 +157,21 @@ const sidebar = new Sidebar({
   newFolder: () => run("new_folder"),
   openProject: () => run("open_folder"),
   jump: () => run("jump"),
+  jumpKey: () => keyFor("jump"),
+  settings: () => run("settings"),
   renamed() {
     render();
     if (front !== null && !dialogOpen()) panes.focusTerm(front);
   },
-}, keyFor("jump") ?? null);
+});
 
-const empty = h("div", { class: "empty", hidden: true },
-  h("p", {}, "Nothing is open"),
-  h("button", { class: "btn", onclick: () => run("open_folder") }, "Open project",
-    keyFor("open_folder") && h("kbd", {}, keyFor("open_folder")!)));
+const empty = h("div", { class: "empty", hidden: true });
+function labelEmpty(): void {
+  const key = keyFor("open_folder");
+  empty.replaceChildren(h("p", {}, "Nothing is open"),
+    h("button", { class: "btn", onclick: () => run("open_folder") }, "Open project", key ? h("kbd", {}, key) : ""));
+}
+labelEmpty();
 
 document.body.append(sidebar.el, h("main", { class: "main" }, panes.el, empty));
 
@@ -429,18 +448,35 @@ backend.onDrop((paths, x, y) => {
 
 let shownMistake = settings.mistake;
 
-/** Takes in changed settings. Everything is in the background process, so a new page is enough. */
+/** Takes in what was changed in the settings file. That happens in an editor, so coming back to the window is soon enough. */
 async function checkSettings(): Promise<void> {
   if (!connected || dialogOpen()) return;
   const now = await backend.request<Settings>({ type: "settings" }).catch(() => null);
   if (!now) return;
   if (now.mistake !== null && now.mistake !== shownMistake) notice(now.mistake);
   shownMistake = now.mistake;
-  if (JSON.stringify(now.config) !== JSON.stringify(config)) location.reload();
+  const known = problems[0];
+  apply(now.config);
+  if (problems[0] && problems[0] !== known) notice(problems[0]);
 }
-// Settings are read again when the window is, not when the file is saved. Add a file
-// watcher if editing them side by side matters.
 addEventListener("focus", () => void checkSettings());
+
+async function openSettings(): Promise<void> {
+  const now = await send<Settings>({ type: "settings" });
+  if (!now || dialogOpen()) return;
+  apply(now.config);
+  showSettings(now.config, now.mistake, platform, (Object.keys(actions) as ActionId[]).map((id) => ({ id, title: actions[id].title })), {
+    async change(changes) {
+      const changed = await backend.request<Settings>({ type: "change_settings", changes });
+      if (changes.font_size !== undefined) setZoom(0); // The size that was asked for, and not some steps from it.
+      apply(changed.config);
+      return changed.config;
+    },
+    agents: () => backend.request<AgentLink[]>({ type: "agents" }),
+    connect: (agent, on) => backend.request<AgentLink[]>({ type: "connect_agent", agent, on }),
+    openFile: () => void send<{ path: string }>({ type: "settings_file" }).then((file) => file && openPath(file.path)),
+  });
+}
 
 // The browser's own menu has nothing to offer here but reloading the page.
 addEventListener("contextmenu", (event) => {
@@ -552,7 +588,7 @@ const actions: Record<ActionId, Action> = {
   zoom_out: { title: "Smaller text", when: inTab, run: () => setZoom(zoom - 1) },
   zoom_reset: { title: "Normal text size", when: () => zoom !== 0, run: () => setZoom(0) },
   open_editor: { title: "Open folder in editor", when: inTab, run: () => void openPath(current().workspace!.folder) },
-  settings: { title: "Settings", run: () => void send<{ path: string }>({ type: "settings_file" }).then((file) => file && openPath(file.path)) },
+  settings: { title: "Settings", run: () => void openSettings() },
   toggle_sidebar: { title: "Toggle sidebar", run: () => void document.documentElement.toggleAttribute("data-no-sidebar") },
   tab_1: switchTo(1), tab_2: switchTo(2), tab_3: switchTo(3), tab_4: switchTo(4), tab_5: switchTo(5),
   tab_6: switchTo(6), tab_7: switchTo(7), tab_8: switchTo(8), tab_9: switchTo(9),

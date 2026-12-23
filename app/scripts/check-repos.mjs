@@ -1,11 +1,11 @@
-// End-to-end check of branches, worktrees and project commands, like gate.mjs.
-// Build the daemon first (cargo build -p muxboard), then:  node scripts/gate-repos.mjs 1
+// End-to-end check of branches, worktrees and project commands, like check-panes.mjs.
+// Build the daemon first (cargo build -p muxboard), then:  node scripts/check-repos.mjs 1
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sleep, until } from "./browser.mjs";
-import { check, front, gate, model, page, paneCount, prompt, root, runs, shows, sidebar, tab } from "./live.mjs";
+import { check, front, model, page, paneCount, prompt, root, runChecks, runs, shows, sidebar, tab } from "./live.mjs";
 
 const app = join(realpathSync.native(root), "app");
 mkdirSync(join(app, "src"), { recursive: true });
@@ -14,11 +14,6 @@ function git(...args) {
   if (status !== 0) throw new Error(`git ${args.join(" ")}: ${stderr}`);
   return stdout.trim();
 }
-git("init", "-q", "-b", "main");
-for (const [key, value] of [["user.name", "Test"], ["user.email", "test@example.invalid"], ["commit.gpgsign", "false"]]) git("config", key, value);
-writeFileSync(join(app, "file.txt"), "one\n");
-git("add", ".");
-git("commit", "-q", "-m", "first");
 
 const names = "[...document.querySelectorAll('.ws .name')].map((n) => n.textContent)";
 const header = (pane) => `document.querySelector('[data-pane="${pane}"] .cwd').textContent`;
@@ -37,7 +32,14 @@ async function palette(query) {
 const listed = (text) => page.until(`document.querySelector('.pi.on')?.textContent.startsWith(${JSON.stringify(text)})`, `${text} in the palette`);
 const branchField = "document.querySelector('dialog[open] input:not([type=radio])')";
 
-await gate(async () => {
+await runChecks(async () => {
+  // Not before the page is open: the daemon waits only so long for someone, and git can be slow.
+  git("init", "-q", "-b", "main");
+  for (const [key, value] of [["user.name", "Test"], ["user.email", "test@example.invalid"], ["commit.gpgsign", "false"]]) git("config", key, value);
+  writeFileSync(join(app, "file.txt"), "one\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "first");
+
   let shell;
   await check("opening a repo makes a folder named after it, with one tab named after its branch", async () => {
     await page.eval(`window.prompt = () => ${JSON.stringify(app)}, 0`);

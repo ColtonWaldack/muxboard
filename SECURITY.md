@@ -32,7 +32,7 @@ Please report it privately, through **Security → Report a vulnerability** on G
 - Dropped file names are quoted for the shell in the pane.
 
 **Other programs of yours**
-- Only muxboard's own window may type into terminals, read them, choose what runs in them, approve a project's commands, or close and remove things. The background process looks up which program is connecting, and it has to be the window that was installed beside it. What a program says about itself does not count.
+- Only muxboard's own window may type into terminals, read them, choose what runs in them, change the settings, approve a project's commands, or close and remove things. The background process looks up which program is connecting, and it has to be the window that was installed beside it. What a program says about itself does not count.
 - The `muxboard` command can mark a pane, set a status, rename a tab, list panes with their folders and titles, open a terminal with your shell or with what the pane beside it runs, and end muxboard. There is no command that types, and no setting that adds one.
 
 **Other accounts**

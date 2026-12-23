@@ -130,8 +130,7 @@ impl Scanner {
 
     /// The kitty form: `key=value` pairs separated by colons, then a payload. A notification may
     /// come in several parts with the same id; `d=0` says that more follow.
-    // Base64 payloads (e=1) count as a notification without text. Decode them if an
-    // agent turns out to send them.
+    /// One with its text in base64 (`e=1`) counts as a notification without text.
     fn osc_99(&mut self, rest: &str) -> Option<Signal> {
         let (metadata, payload) = rest.split_once(';')?;
         let value = |key: &str| metadata.split(':').find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='));

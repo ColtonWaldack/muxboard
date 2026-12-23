@@ -38,6 +38,8 @@ fn another_program_can_run_read_approve_and_close_nothing() {
         Request::Attach { pane: 1 },
         Request::ClosePane { pane: 1 },
         Request::CloseTab { tab: 1 },
+        Request::ChangeSettings { changes: Default::default() },
+        Request::ConnectAgent { agent: text(), on: true },
     ];
     for request in refused {
         let what = format!("{request:?}");

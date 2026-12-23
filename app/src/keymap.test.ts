@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type KeyPress, chordOf, defaults, keyLabel, parseChord, resolve } from "./keymap.ts";
+import { type KeyPress, chordOf, defaults, keyLabel, parseChord, rebind, resolve } from "./keymap.ts";
 
 function press(key: string, code: string, mods = ""): KeyPress {
   return {
@@ -84,4 +84,23 @@ test("labels look native on each platform", () => {
   assert.equal(keyLabel("alt+cmd+left", "macos"), "⌥⌘←");
   assert.equal(keyLabel("ctrl+shift+d", "windows"), "Ctrl+Shift+D");
   assert.equal(keyLabel("alt+shift+=", "windows"), "Alt+Shift+=");
+});
+
+test("a new key for an action is taken from the one that had it, which is named", () => {
+  const { keymap, taken } = rebind("windows", {}, "split_right", "ctrl+shift+f");
+  assert.deepEqual(keymap, { split_right: "ctrl+shift+f", find: null });
+  assert.equal(taken, "find");
+  const { bindings } = resolve("windows", keymap);
+  assert.equal(bindings.get("ctrl+shift+f"), "split_right");
+  assert.ok(![...bindings.values()].includes("find"));
+});
+
+test("going back to the default key leaves nothing in the settings", () => {
+  const { keymap, taken } = rebind("macos", { palette: "cmd+k", clear: null }, "palette", "shift+cmd+p");
+  assert.deepEqual([keymap, taken], [{ clear: null }, null]);
+  assert.deepEqual(rebind("windows", { new_folder: "ctrl+n" }, "new_folder", null).keymap, {}, "it has no key by default");
+});
+
+test("an action can be left without a key", () => {
+  assert.deepEqual(rebind("windows", {}, "close_pane", null), { keymap: { close_pane: null }, taken: null });
 });

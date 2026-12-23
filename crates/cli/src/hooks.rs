@@ -18,6 +18,9 @@ pub enum Agent {
     Codex,
 }
 
+const AGENTS: [Agent; 2] = [Agent::Claude, Agent::Codex];
+const ALL_OFF: &str = "disableAllHooks is set there, so no hook runs at all.";
+
 /// Longest a hook may hold up the agent that called it.
 /// Normally a call takes about 30 ms, but with every core busy one has taken over 5 seconds.
 const HOOK_LIMIT: Duration = Duration::from_secs(8);
@@ -344,8 +347,8 @@ pub fn install(agent: Agent, dry_run: bool) -> Result<(), String> {
         Agent::Claude => println!("Claude Code uses them from its next session on."),
         Agent::Codex => println!("Codex asks you to approve new hooks. Start it and enter /hooks to do so."),
     }
-    if parse(&after)?.get("disableAllHooks") == Some(&Value::Bool(true)) {
-        println!("Note: this file has disableAllHooks set, so no hook runs at all.");
+    if all_off(&after) {
+        println!("Note: {ALL_OFF}");
     }
     Ok(())
 }
@@ -377,6 +380,29 @@ pub fn show(agent: Agent) -> Result<(), String> {
     Ok(())
 }
 
+/// What the settings dialog shows: for every agent whether it has muxboard's hooks, which is null
+/// if they cannot be added, and what is worth knowing about that.
+pub fn agents() -> Value {
+    let about = |agent| {
+        let look = || -> Result<_, String> { read(&settings_file(agent)?).map(Option::unwrap_or_default) };
+        let (connected, note) = match look() {
+            Ok(text) => (json!(has_hooks(&text)), (has_hooks(&text) && all_off(&text)).then(|| ALL_OFF.to_string())),
+            Err(why) => (Value::Null, Some(why)),
+        };
+        json!({ "agent": name(agent), "connected": connected, "note": note })
+    };
+    AGENTS.map(about).into()
+}
+
+pub fn named(wanted: &str) -> Result<Agent, String> {
+    AGENTS.into_iter().find(|agent| name(*agent) == wanted).ok_or_else(|| format!("there are no hooks for {wanted}"))
+}
+
+/// Whether the agent is told to run no hook at all.
+fn all_off(text: &str) -> bool {
+    parse(text).is_ok_and(|settings| settings.get("disableAllHooks") == Some(&Value::Bool(true)))
+}
+
 fn has_hooks(text: &str) -> bool {
     parse(text).is_ok_and(|settings| {
         let mut stripped = settings.clone();
@@ -391,6 +417,7 @@ fn name(agent: Agent) -> &'static str {
         Agent::Codex => "codex",
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

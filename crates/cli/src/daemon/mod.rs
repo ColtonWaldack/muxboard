@@ -10,6 +10,7 @@ mod projects;
 mod ptys;
 mod store;
 
+use crate::hooks;
 use muxboard_core::attention::{AgentEvent, Attention};
 use muxboard_core::ipc::{self, Client};
 use muxboard_core::model::{Id, Model, NeedKind};
@@ -533,6 +534,16 @@ impl Daemon {
                 let mistake = self.read_settings();
                 let notice = self.notice.take();
                 Ok(Some(json!({ "config": self.config, "mistake": mistake, "notice": notice })))
+            }
+            Request::ChangeSettings { changes } => {
+                config::change(&self.dir, changes)?;
+                self.request(client, Request::Settings)
+            }
+            Request::Agents => Ok(Some(hooks::agents())),
+            Request::ConnectAgent { agent, on } => {
+                let agent = hooks::named(&agent)?;
+                if on { hooks::install(agent, false)? } else { hooks::uninstall(agent)? }
+                Ok(Some(hooks::agents()))
             }
             Request::SettingsFile => {
                 let file = config::create(&self.dir).map_err(|err| format!("the settings file: {err}"))?;

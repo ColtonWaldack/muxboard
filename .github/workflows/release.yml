@@ -77,9 +77,9 @@ jobs:
         if: ${{ !cancelled() && !inputs.quick }}
         run: |
           cargo build -p muxboard
-          node scripts/gate.mjs 1
-          node scripts/gate-repos.mjs 2
-          node scripts/gate-terminal.mjs 3
+          node scripts/check-panes.mjs 1
+          node scripts/check-repos.mjs 2
+          node scripts/check-terminal.mjs 3
       - name: Only the window can type into a release build
         if: ${{ !inputs.quick }}
         run: cargo test --release -p muxboard --test window
@@ -89,7 +89,7 @@ jobs:
       - name: Install it, open the window and watch the network
         run: node scripts/try-installer.mjs "$RUNNER_TEMP/tried"
       - if: failure()
-        run: mkdir -p "$RUNNER_TEMP/tried" && cp "$(node -p 'os.tmpdir()')"/mb-gate-failure-*.png "$RUNNER_TEMP/tried/" || true
+        run: mkdir -p "$RUNNER_TEMP/tried" && cp "$(node -p 'os.tmpdir()')"/mb-check-failure-*.png "$RUNNER_TEMP/tried/" || true
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

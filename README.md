@@ -36,6 +36,13 @@ Type a few letters of a branch, press Tab to take it and Enter to go there. If i
 </td>
 <td><img src="docs/media/worktree.gif" alt="Four letters find a branch and Tab fills it in. Its worktree opens with Claude Code in one pane and the tests in another. Then the command palette finds the project's test command." /></td>
 </tr>
+<tr>
+<td width="36%" valign="top">
+<h3>Settings that show at once</h3>
+Everything is in one window: text and fonts, your shell and editor, which agents report to muxboard, and every key. A change applies as you make it. To give an action another key, click it and press the new one.
+</td>
+<td><img src="docs/media/settings.gif" alt="In the settings the text size is raised, and the terminals behind them follow. Then Codex is connected with a switch, and an action gets a new key by pressing it." /></td>
+</tr>
 </table>
 
 - **Status you can trust.** It comes from the agent's own hooks (Claude Code and Codex) or from standard notification sequences. It is never guessed from output.
@@ -57,14 +64,9 @@ Get the file for your system from the **[latest release](https://github.com/Colt
 | **Windows** | `muxboard_…_x64-setup.exe` | The installer is not signed yet, so SmartScreen warns. Choose *More info*, then *Run anyway*. It installs for your account only. |
 | **macOS 13+** | `muxboard_…_universal.dmg` | Not notarized yet, so macOS blocks it once. Allow it under *System Settings → Privacy & Security → Open Anyway*. For Apple silicon and Intel. |
 
-Then let muxboard hear from your agents. In one of its terminals:
+Then let muxboard hear from your agents: open the **settings** with the gear at the bottom of the sidebar, and under *Agents* switch on Claude Code, Codex or both. This adds a few hooks to the agent's own settings and leaves everything else in them alone. Codex asks you to approve them with `/hooks`.
 
-```sh
-muxboard hooks install claude    # add --dry-run to see the change first
-muxboard hooks install codex     # then approve them in Codex with /hooks
-```
-
-`muxboard hooks uninstall claude` takes them out again. Do that before you remove the app.
+Switch them off again before you remove the app. In a terminal, `muxboard hooks install claude --dry-run` shows what is added, and `muxboard hooks uninstall claude` takes it out. An agent inside WSL has settings of its own, so there you run `muxboard hooks install claude` in a WSL terminal of muxboard.
 
 ## Offline by design
 
@@ -164,11 +166,11 @@ Put this in a repo to add commands to the palette and to prepare new worktrees. 
 </details>
 
 <details>
-<summary><b>Settings</b> (<code>config.json</code>)</summary>
+<summary><b>Settings as a file</b> (<code>config.json</code>)</summary>
 
 <br />
 
-Ctrl+comma (⌘comma) opens the file. Changes apply when you come back to the window. It is in `%APPDATA%\muxboard`, or in `~/Library/Application Support/muxboard` on a Mac.
+The settings window writes this file, and *Open config.json* in it opens it. You can edit it by hand or keep it with your other dotfiles. Changes apply when you come back to the window. It is in `%APPDATA%\muxboard`, or in `~/Library/Application Support/muxboard` on a Mac.
 
 ```json
 {
@@ -231,10 +233,10 @@ It asks before it gets what you don't have yet, builds muxboard, and installs it
 
 **With every package included:** `muxboard-<version>-source.zip` from the [latest release](https://github.com/ColtonWaldack/muxboard/releases/latest) also holds the code of everything muxboard is built from, about 235 MB. Unpack it and run `sh build.sh` on a Mac or `build.cmd` on Windows. With Rust, Node and the compiler in place, it builds without a connection. The installers in the release are built from this same file.
 
-[Development](docs/development.md) covers the tests and running it from source, and [Building on a Mac](docs/build-mac.md) the rest. The [design](docs/design.md) explains why things are the way they are.
+[Development](docs/development.md) covers running it from source, the checks and releases. [Design](docs/design.md) explains how it works and why.
 
 ## License
 
 [MIT](LICENSE). The licenses of the open source software in muxboard come with the app, in `THIRD-PARTY-NOTICES.txt`.
 
-<sub>The recordings show the real interface with sample data.</sub>
+<sub>The pictures show the real interface with sample data.</sub>

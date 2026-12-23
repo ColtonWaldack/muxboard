@@ -1,4 +1,4 @@
-// Screenshots of the interface showing the mockups' scene:  node scripts/shots.mjs <folder>
+// Screenshots of the interface showing a sample scene:  node scripts/shots.mjs <folder>
 
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -37,6 +37,13 @@ try {
   await page.hover(await page.middle('.folder'));
   await page.click('.folder [data-tool="dots"]');
   await shot("folder-menu");
+  await page.press("escape");
+  await page.press("ctrl+,");
+  await page.until("document.querySelector('.set[open]')", "the settings");
+  for (const name of ["appearance", "terminal", "agents", "keys"]) {
+    await page.click(`[data-page=${name}]`);
+    await shot(`settings-${name}`);
+  }
   await page.press("escape");
   await page.press("ctrl+shift+f");
   await page.type("test");

@@ -1,8 +1,8 @@
 # Performance
 
-Measured on 2026-12-22, and again on 2026-12-23 with the new sidebar, with `app/scripts/perf.mjs` and a release build of the daemon, on Windows 11 with a fast desktop processor. The page ran in headless Edge and reached the daemon through the dev server, which adds a few milliseconds to every key. The real window has not been measured.
+Measured in December 2026 with `app/scripts/perf.mjs` and an optimized build of the daemon, on Windows 11 and a fast desktop processor with 8 cores. The page ran in headless Edge and reached the daemon through the dev server, which adds a few milliseconds to every key. The real window has not been measured.
 
-"Of a core" means of one processor core. This machine has 8.
+"Of a core" means of one processor core.
 
 | | Limit | Measured |
 |---|---|---|

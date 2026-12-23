@@ -1,11 +1,11 @@
-// The scene from the mockups, for looking at the interface without a daemon. Folders and tabs can
+// A sample scene, for looking at the interface without a daemon. Folders and tabs can
 // be arranged. Other requests are accepted and ignored, apart from attaching to a pane, which
 // prints that pane's text. `scripts/demo.mjs` changes the scene through `window.scene`.
 // Options in the page address: &platform=macos|windows, and &old for a background process of another version
 
 import type { Folder, Id, Model, Pane, PaneState, Tab, Tree, Workspace } from "../model.ts";
 import { leaves } from "../status.ts";
-import { type Backend, DEFAULT_CONFIG, type Handlers } from "../wire.ts";
+import { type AgentLink, type Backend, DEFAULT_CONFIG, type Handlers, type Settings } from "../wire.ts";
 import { browserWindow } from "./window.ts";
 
 const HOME = "/Users/sam";
@@ -129,8 +129,13 @@ const text: Record<Id, string[]> = {
 };
 
 const mode = new URLSearchParams(location.search);
+const settings: Settings = {
+  config: { ...DEFAULT_CONFIG, start: [{ name: "Claude Code", command: "claude" }, { name: "Codex", command: "codex" }] }, mistake: null, notice: null,
+};
+const agents: AgentLink[] = [{ agent: "claude", connected: true, note: null }, { agent: "codex", connected: false, note: null }];
 const answers: Record<string, unknown> = {
-  settings: { config: { ...DEFAULT_CONFIG, start: [{ name: "Claude Code", command: "claude" }, { name: "Codex", command: "codex" }] }, mistake: null, notice: null },
+  settings,
+  agents,
   branches: { local: ["feat/csv-import", "main", "fix/rounding-errors"], remote: ["origin/main", "origin/feat/receipt-ocr"], open: ["main", "feat/csv-import", "fix/rounding-errors"], current: "main" },
   project: {
     content: "", trusted: false, project: {
@@ -142,7 +147,7 @@ const answers: Record<string, unknown> = {
     },
   },
   worktree_create: { tab: csv.id, setup_skipped: false },
-  worktrees: [{ folder: `${HOME}/code/ledger-api.worktrees/old`, branch: "spike/old" }],
+  worktrees: [{ folder: `${HOME}/code/ledger-api.worktrees/old`, branch: "chore/old" }],
 };
 
 let handlers: Handlers | null = null;
@@ -158,6 +163,14 @@ const changes: Record<string, (request: Record<string, unknown>) => unknown> = {
     const made = folder(String(name), null, []);
     model.folders.unshift(made);
     return { folder: made.id };
+  },
+  change_settings({ changes }) {
+    settings.config = { ...settings.config, ...(changes as object) };
+    return structuredClone(settings);
+  },
+  connect_agent({ agent, on }) {
+    agents.find((one) => one.agent === agent)!.connected = Boolean(on);
+    return agents;
   },
   rename_folder: ({ folder, name }) => void (folderOf(folder).name = String(name)),
   collapse_folder: ({ folder, collapsed }) => void (folderOf(folder).collapsed = Boolean(collapsed)),

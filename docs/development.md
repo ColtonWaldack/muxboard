@@ -1,14 +1,21 @@
 # Development
 
-Needs Rust through rustup (the toolchain is pinned in `rust-toolchain.toml`) and Node 24. If an older standalone Rust is earlier on `PATH`, put `~/.cargo/bin` first so rustup's cargo is used.
-
-- [Design](design.md) and [plan](design.md), with what was found along the way
+- [Design](design.md): how it works and why
 - [Performance](performance.md), measured
-- [Smoke checklist](smoke.md), for what the automated checks cannot see
+- [Release checklist](release-checklist.md): what the automated checks cannot see
+
+## What you need
+
+- Rust through [rustup](https://rustup.rs). The version is pinned in `rust-toolchain.toml`.
+- [Node](https://nodejs.org) 24 or later.
+- On Windows, the "Desktop development with C++" part of the Visual Studio Build Tools. On a Mac, `xcode-select --install`.
+- For the interface checks, Edge or Chrome, or `MB_BROWSER` set to another Chromium-based browser.
+
+If an older Rust is earlier on your `PATH`, put `~/.cargo/bin` first.
 
 ## Run it from source
 
-The app starts the `muxboard` program that sits beside it, so build that first.
+The window starts the `muxboard` program that sits beside it, so build that first.
 
 ```sh
 cargo build -p muxboard
@@ -17,24 +24,26 @@ npm ci
 npm run tauri dev
 ```
 
-A build of its own keeps its hands off the one you use if `MUXBOARD_DATA_DIR` names another folder.
+Set `MUXBOARD_DATA_DIR` to another folder to keep this apart from a muxboard you use.
 
 ## Checks
+
+None of them opens a window.
 
 ```sh
 cargo test
 cargo test --release -p muxboard --test window  # that a release lets only the window type
 cd app
-npm test                          # unit tests
-node scripts/gate.mjs             # end to end, against a real daemon and real shells
-node scripts/gate-repos.mjs 1     # the same for branches, worktrees and project commands
-node scripts/gate-terminal.mjs 2  # and for copy, paste, find, links and settings
-node scripts/perf.mjs 3           # speed with 12 panes
+npm test                           # unit tests
+node scripts/check-panes.mjs       # end to end, against a real daemon and real shells
+node scripts/check-repos.mjs 1     # the same for branches, worktrees and project commands
+node scripts/check-terminal.mjs 2  # and for copy, paste, find, links and settings
+node scripts/perf.mjs 3            # speed with 12 panes
 ```
 
-A debug build takes a client that calls itself `dev` for the window, which is how the tests and the interface checks can type. A release build does not, so `perf.mjs` has a build of its own: `cargo build --profile perf -p muxboard`.
+The number at the end lets several run at once. One that fails leaves a screenshot, `mb-check-failure-*.png`, in the system's temporary folder.
 
-The interface checks run in a headless browser and open no window. They need Edge or Chrome, or `MB_BROWSER` set to another Chromium-based browser.
+A debug build takes a client that calls itself `dev` for the window, which is how the tests and the interface checks can type. A release build does not, so `perf.mjs` has a build of its own: `cargo build --profile perf -p muxboard`.
 
 On Windows, `MUXBOARD_TEST_WSL=1` adds the tests that need a WSL distribution named Ubuntu. Run those by themselves with `cargo test wsl`: WSL is slow to answer while every other test is running.
 
@@ -42,15 +51,21 @@ On Windows, `MUXBOARD_TEST_WSL=1` adds the tests that need a WSL distribution na
 
 ```sh
 node scripts/shots.mjs out          # screenshots of a sample scene
-node scripts/demo.mjs ../docs/media # the README's recordings, needs ffmpeg
+node scripts/demo.mjs ../docs/media # the README's pictures, needs ffmpeg
 ```
+
+## Build the app
+
+`npm run bundle` makes the installer on Windows, in `target/release/bundle/nsis`, and `muxboard.app` on a Mac, in `target/release/bundle/macos`. With `npm run bundle -- --no-bundle` it leaves two programs in `target/release` instead, which work from any folder as long as they stay together.
+
+An app that was built on a Mac opens there without a warning. Copied to another one, macOS blocks it until it is allowed under System Settings, Privacy & Security.
+
+If the app opens but shows no terminal, `daemon.log` in the data folder says why.
 
 ## Release
 
 1. Raise the version in `Cargo.toml`, `app/package.json` and `app/src-tauri/tauri.conf.json`.
-2. Push a tag such as `v0.1.0`. The [release workflow](../.github/workflows/release.yml) runs every check on Windows and macOS, packs the source download, builds both installers from it without getting anything else, installs each one, opens the window and watches the network, and makes a draft release.
-3. Read the draft, then publish it.
+2. Push a tag such as `v1.2.3`. The [release workflow](../.github/workflows/release.yml) runs every check on Windows and macOS, packs the source download, builds both installers from it without getting anything else, installs each one, opens the window and watches the network, and makes a draft release.
+3. Go through the [release checklist](release-checklist.md), then publish the draft.
 
 `node app/scripts/source.mjs <folder>` makes the source download from the last commit, on Linux. It names the tool Tauri builds the Windows installer with, which has to be updated along with Tauri.
-
-`npm run bundle` makes the installer for the system you are on. On Windows it is in `target/release/bundle/nsis`, and the first run downloads the tool that builds it into `target/.tauri`. With `npm run bundle -- --no-bundle` it leaves two programs in `target/release` instead, which work from any folder as long as they stay together.

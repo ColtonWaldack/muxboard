@@ -212,6 +212,18 @@ fn a_mistake_in_the_settings_is_reported_and_the_last_good_ones_stay() {
 }
 
 #[test]
+fn settings_can_be_changed_and_the_reply_says_what_they_are_now() {
+    let daemon = TestDaemon::start();
+    let mut client = daemon.client();
+    let change = |changes: Value| Request::ChangeSettings { changes: changes.as_object().unwrap().clone() };
+    let now = ok(&mut client, change(json!({ "font_size": 900, "shell": ["bash"] }))).unwrap();
+    assert_eq!((&now["config"]["font_size"], &now["config"]["shell"]), (&json!(72.0), &json!(["bash"])));
+    let why = client.request(change(json!({ "shell": 5 }))).unwrap().unwrap_err();
+    assert!(why.contains("config.json"), "got: {why}");
+    assert_eq!(ok(&mut client, Request::Settings).unwrap()["config"], now["config"]);
+}
+
+#[test]
 fn a_layout_that_could_not_be_read_is_mentioned_once() {
     let daemon = TestDaemon::start_with(|dir, _| std::fs::write(dir.join("state.json"), "{ oops").unwrap());
     let mut client = daemon.client();

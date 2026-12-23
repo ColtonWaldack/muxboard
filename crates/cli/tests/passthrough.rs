@@ -53,7 +53,7 @@ fn conpty_passes_the_sequences_muxboard_reads() {
     // holds "$e", never a real ESC byte, so matching on ESC proves the sequence itself arrived.
     let emit = concat!(
         r#"$e=[char]27; $s="$e\"; [Console]::Write("#,
-        r#""$e]7;file://localhost/C:/spike$s$e]9;hello-osc9$s$e]9;9;C:\spike$s"+"#,
+        r#""$e]7;file://localhost/C:/code$s$e]9;hello-osc9$s$e]9;9;C:\code$s"+"#,
         r#""$e]99;i=1:d=0;hello-osc99$s$e]777;notify;Title;hello-osc777$s"+"#,
         r#""$e]133;C$s$e]6973;run;cargo$s"); echo ('emit'+'-done')"#,
         "\r"
@@ -61,9 +61,9 @@ fn conpty_passes_the_sequences_muxboard_reads() {
     type_into(&mut client, pane, emit);
     let seen = read_until(&mut client, pane, b"emit-done", WAIT);
     let expected: [(&str, &[u8]); 7] = [
-        ("OSC 7 folder", b"\x1b]7;file://localhost/C:/spike"),
+        ("OSC 7 folder", b"\x1b]7;file://localhost/C:/code"),
         ("OSC 9 notification", b"\x1b]9;hello-osc9"),
-        ("OSC 9;9 folder", b"\x1b]9;9;C:\\spike"),
+        ("OSC 9;9 folder", b"\x1b]9;9;C:\\code"),
         ("OSC 99 notification", b"\x1b]99;i=1:d=0;hello-osc99"),
         ("OSC 777 notification", b"\x1b]777;notify;Title;hello-osc777"),
         ("OSC 133 command mark", b"\x1b]133;C"),

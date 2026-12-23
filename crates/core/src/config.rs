@@ -1,6 +1,7 @@
 //! The user's settings: `config.json` in the data folder.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -75,6 +76,24 @@ pub fn load(dir: &Path) -> (Config, Option<String>) {
     }
 }
 
+/// Changes some settings and leaves the rest of the file as it is. Nothing is written if the
+/// file has a mistake in it, or would get one.
+pub fn change(dir: &Path, changes: Map<String, Value>) -> Result<(), String> {
+    let file = dir.join(FILE);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
+        Err(err) => return Err(format!("{FILE} could not be read: {err}")),
+    };
+    let mut settings: Map<String, Value> = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|err| format!("{FILE} has a mistake in it, so nothing was changed: {err}"))?;
+    settings.extend(changes);
+    Config::deserialize(&settings).map_err(|err| format!("{FILE} was not changed: {err}"))?;
+    let text = serde_json::to_string_pretty(&settings).map_err(|err| err.to_string())?;
+    // Written in place, because it can be a link to where someone keeps their settings.
+    std::fs::write(&file, text).map_err(|err| format!("{FILE} could not be written: {err}"))
+}
+
 /// Makes sure there is a settings file, with the defaults to start from. Returns its path.
 pub fn create(dir: &Path) -> std::io::Result<std::path::PathBuf> {
     let file = dir.join(FILE);
@@ -138,6 +157,37 @@ mod tests {
         std::fs::write(dir.join(FILE), "{ mine").unwrap();
         create(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "{ mine");
+    }
+
+    fn changes(json: &str) -> Map<String, Value> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_change_leaves_everything_else_in_the_file() {
+        let dir = dir_with("change", Some(r#"{"no_such_setting":14,"font_size":16,"shell":["bash"]}"#));
+        change(&dir, changes(r#"{"font_size":18.5,"notification_sound":true}"#)).unwrap();
+        let (config, notice) = load(&dir);
+        let shell = vec!["bash".to_string()];
+        assert_eq!((config, notice), (Config { font_size: 18.5, notification_sound: true, shell, ..Config::default() }, None));
+        assert!(std::fs::read_to_string(dir.join(FILE)).unwrap().contains("no_such_setting"));
+    }
+
+    #[test]
+    fn a_change_makes_the_file_if_there_is_none_and_writes_only_itself() {
+        let dir = dir_with("change-missing", None);
+        change(&dir, changes(r#"{"scrollback":500}"#)).unwrap();
+        assert_eq!(load(&dir).0, Config { scrollback: 500, ..Config::default() });
+        assert!(!std::fs::read_to_string(dir.join(FILE)).unwrap().contains("font_size"));
+    }
+
+    #[test]
+    fn a_change_that_makes_no_sense_or_a_broken_file_leaves_the_file_alone() {
+        for (name, before, wanted) in [("type", r#"{"font_size":16}"#, r#"{"font_size":"big"}"#), ("broken", "{ mine", r#"{"font_size":16}"#)] {
+            let dir = dir_with(&format!("change-{name}"), Some(before));
+            assert!(change(&dir, changes(wanted)).is_err_and(|why| why.contains(FILE)), "{name}");
+            assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), before);
+        }
     }
 
     #[test]

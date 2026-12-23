@@ -6,6 +6,7 @@ use common::{attached_shell, model_where, next_model, ok, open_shell, type_into,
 use muxboard_core::ipc::Client;
 use muxboard_core::model::{Id, Model, NeedKind, Node, PaneState};
 use muxboard_core::protocol::Request;
+use serde_json::json;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -211,6 +212,29 @@ fn hooks_are_installed_where_the_agent_looks_and_removed_without_a_trace() {
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
     let left: Vec<_> = std::fs::read_dir(&home).unwrap().map(|f| f.unwrap().file_name()).collect();
     assert_eq!(left, ["settings.json"], "no backup is left behind");
+}
+
+#[test]
+fn the_window_can_connect_an_agent_and_see_which_ones_are() {
+    let daemon = TestDaemon::start_with(|dir, command| {
+        std::fs::create_dir(dir.join("claude")).unwrap();
+        std::fs::write(dir.join("claude/settings.json"), "{\n  \"model\": \"opus\"\n}\n").unwrap();
+        command.env("CLAUDE_CONFIG_DIR", dir.join("claude")).env("CODEX_HOME", dir.join("no-codex"));
+    });
+    let settings = || std::fs::read_to_string(daemon.dir.join("claude/settings.json")).unwrap();
+    let mut client = daemon.client();
+    let agents = ok(&mut client, Request::Agents).unwrap();
+    assert_eq!((&agents[0]["agent"], &agents[0]["connected"], &agents[0]["note"]), (&json!("claude"), &json!(false), &json!(null)));
+    assert_eq!((&agents[1]["agent"], &agents[1]["connected"]), (&json!("codex"), &json!(null)));
+    assert!(agents[1]["note"].as_str().unwrap().contains("no-codex"), "it says why: {agents}");
+
+    let mut connect = |agent: &str, on: bool| client.request(Request::ConnectAgent { agent: agent.into(), on }).unwrap();
+    assert_eq!(connect("claude", true).unwrap().unwrap()[0]["connected"], json!(true));
+    assert!(settings().contains("UserPromptSubmit") && settings().contains("opus"));
+    assert_eq!(connect("claude", false).unwrap().unwrap()[0]["connected"], json!(false));
+    assert!(!settings().contains("UserPromptSubmit"));
+    assert!(connect("codex", true).unwrap_err().contains("no-codex"));
+    assert!(connect("vim", true).is_err());
 }
 
 #[test]

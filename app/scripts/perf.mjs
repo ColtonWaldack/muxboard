@@ -1,4 +1,4 @@
-// Measures the spec's limits: 12 panes on screen, first idle, then with 4 of them printing as
+// Measures speed: 12 panes on screen, first idle, then with 4 of them printing as
 // fast as they can while something is typed in a fifth. Takes about a minute.
 //   cargo build --profile perf -p muxboard, then:  node scripts/perf.mjs 5
 // That is a release build which lets the headless browser stand in for the window.
@@ -14,7 +14,7 @@ import { app, sleep } from "./browser.mjs";
 const windows = process.platform === "win32";
 const fast = join(app, "../target/perf", windows ? "muxboard.exe" : "muxboard");
 if (existsSync(fast)) process.env.MB_MUXBOARD ??= fast;
-const { check, daemon, front, gate, page, paneCount, prompt, shows, tool } = await import("./live.mjs");
+const { check, daemon, front, page, paneCount, prompt, runChecks, shows, tool } = await import("./live.mjs");
 
 const mb = (bytes) => Math.round(bytes / 1024 / 1024);
 const at = (sorted, share) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))];
@@ -57,7 +57,7 @@ const stream = windows
   ? "$x = 'x' * 60; $i = 0; while ($true) { $i++; [Console]::Out.WriteLine(\"$([char]27)[32m$i$([char]27)[0m $x\") }"
   : "i=0; while :; do i=$((i+1)); printf '\\033[32m%d\\033[0m %060d\\n' $i 0; done";
 
-await gate(async () => {
+await runChecks(async () => {
   let typing;
   const streaming = [];
 

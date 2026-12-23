@@ -40,9 +40,8 @@ impl Ring {
         if excess == 0 {
             return;
         }
-        // A cut is only aligned to a line end, not to an escape sequence. A replay can
-        // still start mid-sequence on a very long line; a headless terminal in the daemon would
-        // fix that properly.
+        // The cut is moved to a line end, but not out of an escape sequence, so a replay can start
+        // inside one if the line is very long.
         let cut_inside_a_line = self.buf[excess - 1] != b'\n';
         self.modes.follow(self.buf.drain(..excess));
         if cut_inside_a_line {
