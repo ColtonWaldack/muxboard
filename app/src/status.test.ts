@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Model, Pane, PaneState, Workspace } from "./model.ts";
-import { displayPath, dropAt, focusIn, groups, longestWaiting, moves, needCount, programName, rowOf, waitText } from "./status.ts";
+import { announcements, displayPath, dropAt, focusIn, groups, longestWaiting, moves, needCount, programName, rowOf, waitText } from "./status.ts";
 
 const MIN = 60_000;
 const NOW = 100 * 60 * MIN;
@@ -146,4 +146,24 @@ test("dropping an item before or after another keeps every item once", () => {
   assert.deepEqual(dropAt(["a", "b", "c"], "a", 2), ["b", "a", "c"]);
   assert.deepEqual(dropAt(["a", "b", "c"], "b", 1), ["a", "b", "c"], "dropped where it was");
   assert.deepEqual(dropAt(["a", "b", "c"], "b", 2), ["a", "b", "c"], "just below itself is also where it was");
+});
+
+test("a pane that has just come to need you is announced once", () => {
+  const m = model([workspace(1, 1, [1], { branch: "feat/csv" }), workspace(2, 2, [2])], [
+    pane(1, needs(NOW - 100, "Allow Bash? npm test", "permission")),
+    pane(2, needs(NOW - 200, "")),
+  ]);
+  const told = new Set<string>();
+  assert.deepEqual(announcements(m, told, NOW), [
+    { title: "r1 / feat/csv", body: "Allow Bash? npm test" },
+    { title: "ws2", body: "Waiting for you" },
+  ]);
+  assert.deepEqual(announcements(m, told, NOW), [], "not a second time");
+  m.panes[0] = pane(1, needs(NOW + 50, "again"));
+  assert.equal(announcements(m, told, NOW + 60).length, 1, "but again when it needs you anew");
+});
+
+test("old news is not announced, such as when the window opens", () => {
+  const m = model([workspace(1, 1, [1])], [pane(1, needs(NOW - MIN))]);
+  assert.deepEqual(announcements(m, new Set(), NOW), []);
 });

@@ -4,6 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
+import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { type Backend, Replies, type ServerMsg } from "./wire.ts";
 
 // Binary messages from the shell: one kind byte, a little-endian u32 pane id, then the bytes.
@@ -35,6 +36,12 @@ export const backend: Backend = {
   request: (request) => replies.send(request, (json) => invoke("request", { json })),
   write: (pane, data) => void invoke("write", { pane, data }).catch(() => {}),
   pickFolder: () => open({ directory: true, title: "Open folder" }),
+
+  async notify(title, body, sound) {
+    const allowed = (await isPermissionGranted()) || (await requestPermission()) === "granted";
+    // Without a sound named, both platforms show it silently.
+    if (allowed) sendNotification({ title, body, ...(sound && { sound: "Default" }) });
+  },
 
   onCloseRequested(ask) {
     void getCurrentWindow().onCloseRequested((event) => {

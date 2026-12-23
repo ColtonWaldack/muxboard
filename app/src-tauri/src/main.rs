@@ -16,6 +16,7 @@ fn settings(app: AppHandle) -> serde_json::Value {
         "home": app.path().home_dir().unwrap_or_default(),
         "platform": std::env::consts::OS,
         "keymap": config.keymap,
+        "notification_sound": config.notification_sound,
         "notice": notice,
     })
 }
@@ -41,6 +42,7 @@ fn mac_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(bridge::Bridge::default())
         .invoke_handler(tauri::generate_handler![bridge::connect, bridge::request, bridge::write, settings])
         .setup(|app| {

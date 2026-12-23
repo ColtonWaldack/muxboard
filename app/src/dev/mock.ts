@@ -121,6 +121,7 @@ export const backend: Backend = {
     home: HOME,
     platform: new URLSearchParams(location.search).get("platform") ?? "windows",
     keymap: {},
+    notification_sound: false,
     notice: null,
   }),
   connect: async (h) => void (handlers = h),

@@ -12,6 +12,8 @@ pub struct Config {
     /// Key overrides by action name, such as `"split_right": "ctrl+shift+r"`.
     /// Null removes the default binding.
     pub keymap: BTreeMap<String, Option<String>>,
+    /// Play a sound with desktop notifications.
+    pub notification_sound: bool,
 }
 
 /// Loads the settings. A missing file means defaults. A file that cannot be read also means

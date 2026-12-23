@@ -19,7 +19,8 @@ pub enum Agent {
 }
 
 /// Longest a hook may hold up the agent that called it.
-const HOOK_LIMIT: Duration = Duration::from_secs(2);
+/// Normally a call takes about 30 ms, but with every core busy one has taken over 5 seconds.
+const HOOK_LIMIT: Duration = Duration::from_secs(8);
 const BACKUP_SUFFIX: &str = ".muxboard-bak";
 
 // ---------- calls from hooks ----------
@@ -54,7 +55,7 @@ fn translate(event: &str, input: &Value) -> Option<AgentEvent> {
             "permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input"
         )
         .then(|| AgentEvent::Permission { text: text("message"), tool: None }),
-        "PostToolUse" => Some(AgentEvent::ToolDone { tool: tool_call(input) }),
+        "PostToolUse" => Some(AgentEvent::ToolDone { tool: tool_call(input), by_helper: input["agent_id"].is_string() }),
         "Stop" => (!waits_for_helpers(input)).then(|| AgentEvent::Done { text: summary(&text("last_assistant_message")) }),
         "StopFailure" => {
             let message = summary(&text("last_assistant_message"));
@@ -92,12 +93,20 @@ fn permission_text(input: &Value) -> String {
         "ExitPlanMode" => return "Has a plan for you to review".to_string(),
         _ => {}
     }
+    let cwd = input["cwd"].as_str().unwrap_or_default();
     let detail = ["command", "file_path", "path", "url", "pattern", "query"].iter().find_map(|key| match &about[*key] {
+        Value::String(path) if key.ends_with("path") => Some(short_path(path, cwd).to_string()),
         Value::String(text) => Some(text.clone()),
         Value::Array(words) => Some(words.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
         _ => None,
     });
     clean_text(&format!("Allow {tool}? {}", detail.unwrap_or_default()))
+}
+
+/// A path inside `cwd` without that part, and the name alone of one outside it.
+fn short_path<'a>(path: &'a str, cwd: &str) -> &'a str {
+    let inside = path.strip_prefix(cwd).and_then(|rest| rest.strip_prefix(['/', '\\'])).filter(|_| !cwd.is_empty());
+    inside.unwrap_or_else(|| path.rsplit(['/', '\\']).next().unwrap_or(path))
 }
 
 /// The first line that says something, without its Markdown.
@@ -136,15 +145,27 @@ fn events(agent: Agent) -> &'static [(&'static str, Option<&'static str>)] {
     }
 }
 
+/// How many seconds the agent is told to wait for a hook. For two events Codex accepts no more
+/// than 3.
+fn timeout(event: &str) -> u32 {
+    if matches!(event, "Interrupt" | "SessionEnd") {
+        3
+    } else {
+        10
+    }
+}
+
 /// One hook entry. Claude Code can start a program directly, which is faster and needs no
 /// quoting. Codex takes a command line.
 fn handler(agent: Agent, event: &str, exe: &str) -> Value {
     match agent {
-        Agent::Claude => json!({ "type": "command", "command": exe, "args": ["hook", "claude", event], "timeout": 5 }),
+        Agent::Claude => {
+            json!({ "type": "command", "command": exe, "args": ["hook", "claude", event], "timeout": timeout(event) })
+        }
         Agent::Codex => {
             // Quoted only where needed: older versions of Codex break quotes on Windows.
             let program = if exe.contains(' ') { format!("\"{exe}\"") } else { exe.to_string() };
-            json!({ "type": "command", "command": format!("{program} hook codex {event}"), "timeout": 5 })
+            json!({ "type": "command", "command": format!("{program} hook codex {event}"), "timeout": timeout(event) })
         }
     }
 }
@@ -398,8 +419,17 @@ mod tests {
             "Allow Bash? npm test"
         );
         assert_eq!(
-            permission_text(json!({ "tool_name": "Edit", "tool_input": { "file_path": "/a/b.rs", "old_string": "x" } })),
-            "Allow Edit? /a/b.rs"
+            permission_text(json!({ "tool_name": "Edit", "cwd": "/code/app", "tool_input": { "file_path": "/code/app/src/b.rs" } })),
+            "Allow Edit? src/b.rs"
+        );
+        // A row is narrow, and of a long path its end says most.
+        assert_eq!(
+            permission_text(json!({ "tool_name": "Write", "cwd": "C:\\code\\app", "tool_input": { "file_path": "C:\\code\\apple\\notes.txt" } })),
+            "Allow Write? notes.txt"
+        );
+        assert_eq!(
+            permission_text(json!({ "tool_name": "Write", "cwd": "C:\\code\\app", "tool_input": { "file_path": "C:\\code\\app\\src\\a.rs" } })),
+            "Allow Write? src\\a.rs"
         );
         assert_eq!(
             permission_text(json!({ "tool_name": "shell", "tool_input": { "command": ["bash", "-lc", "ls"] } })),
@@ -423,8 +453,12 @@ mod tests {
             Some(Permission { tool: Some(tool), .. }) => tool,
             other => panic!("got {other:?}"),
         };
-        assert_eq!(on("PostToolUse", call("npm test")), Some(ToolDone { tool: asked.clone() }));
-        assert_ne!(on("PostToolUse", call("npm run build")), Some(ToolDone { tool: asked }));
+        let finished = |by_helper| Some(ToolDone { tool: asked.clone(), by_helper });
+        assert_eq!(on("PostToolUse", call("npm test")), finished(false));
+        assert_ne!(on("PostToolUse", call("npm run build")), finished(false));
+        let mut in_helper = call("npm test");
+        in_helper["agent_id"] = json!("a1");
+        assert_eq!(on("PostToolUse", in_helper), finished(true));
     }
 
     #[test]

@@ -10,6 +10,7 @@ export type Settings = {
   home: string;
   platform: string;
   keymap: Record<string, string | null>;
+  notification_sound: boolean;
   notice: string | null;
 };
 
@@ -32,6 +33,8 @@ export interface Backend {
   write(pane: Id, data: string): void;
   /** Lets the user choose a folder. Null if they changed their mind. */
   pickFolder(): Promise<string | null>;
+  /** Shows a desktop notification. */
+  notify(title: string, body: string, sound: boolean): void;
   /** Calls `ask` when the user wants to close the window, which stays open until `closeWindow`. */
   onCloseRequested(ask: () => void): void;
   closeWindow(): void;

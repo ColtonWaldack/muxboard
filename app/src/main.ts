@@ -9,7 +9,7 @@ import type { Dir, Id, Model, Tab, Workspace } from "./model.ts";
 import { type Item, openPalette } from "./palette.ts";
 import { Panes } from "./panes.ts";
 import { Sidebar } from "./sidebar.ts";
-import { focusIn, groups, longestWaiting, moves, panesOf, workspaceName } from "./status.ts";
+import { announcements, focusIn, groups, longestWaiting, moves, panesOf, workspaceName } from "./status.ts";
 import "./styles.css";
 import { Tabs } from "./tabs.ts";
 import type { Request } from "./wire.ts";
@@ -124,6 +124,14 @@ function applyInFlight(): void {
   if (focusesInFlight > 0 && front !== null) focusIn(model, front);
   const tab = model.workspaces.flatMap((w) => w.tabs).find((t) => t.id === ratioInFlight?.tab);
   if (tab && ratioInFlight) setRatio(tab.layout, ratioInFlight.path, ratioInFlight.ratio);
+}
+
+/** Needs already announced on the desktop. */
+const told = new Set<string>();
+
+function announce(): void {
+  if (!model || document.hasFocus()) return;
+  for (const { title, body } of announcements(model, told, Date.now())) backend.notify(title, body, settings.notification_sound);
 }
 
 // ---------- actions ----------
@@ -317,6 +325,7 @@ try {
       model = next;
       applyInFlight();
       render();
+      announce();
       // An empty window on the very first start would be a dead end, so begin with a shell at home.
       if (first && next.workspaces.length === 0) void openFolder(settings.home);
     },

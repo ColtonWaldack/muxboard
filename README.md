@@ -14,6 +14,20 @@ cargo build
 cargo test
 ```
 
+## Agents
+
+muxboard learns what an agent is doing from the agent's own hooks. Add them once per agent:
+
+```
+muxboard hooks install claude --dry-run   # shows what it would add
+muxboard hooks install claude
+muxboard hooks install codex              # then approve them in Codex with /hooks
+```
+
+`muxboard hooks uninstall claude` takes them out again. `muxboard --help` lists the rest.
+
+## Checks
+
 Interface checks run in a headless browser and open no window:
 
 ```

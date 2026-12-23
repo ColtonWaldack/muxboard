@@ -1,7 +1,7 @@
 // End-to-end check of the interface against a real daemon and real shells, in a headless
 // browser. Build the daemon first (cargo build -p muxboard), then:  node scripts/gate.mjs
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -14,7 +14,8 @@ const second = join(root, "second-folder");
 const third = join(root, "third-folder");
 for (const dir of [data, second, third]) mkdirSync(dir);
 
-const daemon = spawn(join(app, "../target/debug", windows ? "muxboard.exe" : "muxboard"), ["daemon"], {
+const muxboard = join(app, "../target/debug", windows ? "muxboard.exe" : "muxboard");
+const daemon = spawn(muxboard, ["daemon"], {
   env: { ...process.env, MUXBOARD_DATA_DIR: data }, windowsHide: true, stdio: "ignore",
 });
 process.on("exit", () => daemon.kill());
@@ -49,6 +50,16 @@ async function runs(pane, a, b) {
   await page.press("enter");
   await shows(pane, a + b);
 }
+
+/** Runs the command-line tool as if from inside `pane`. */
+function tool(pane, args, input = {}) {
+  const env = { ...process.env, MUXBOARD_DATA_DIR: data, MUXBOARD_PANE: String(pane) };
+  const { status, stderr } = spawnSync(muxboard, args, { env, input: JSON.stringify(input), encoding: "utf8", windowsHide: true });
+  if (status !== 0) throw new Error(`muxboard ${args.join(" ")} failed: ${stderr}`);
+}
+const hook = (pane, event, input) => tool(pane, ["hook", "claude", event], input);
+const row = "document.querySelector('.ws.on')";
+const stateOf = (pane) => `${model}.panes.find((p) => p.id === ${pane}).state`;
 
 let one, two, three;
 try {
@@ -90,6 +101,54 @@ try {
     await page.until(`muxboard.front() === ${one}`, "focus on the clicked pane");
     await runs(one, "after", "-click");
     await page.until(`${tab}.focused_pane === ${one}`, "the daemon to agree");
+  });
+
+  await check("an agent's hooks show it working, then asking, and the jump key goes there", async () => {
+    hook(three, "UserPromptSubmit", { prompt: "go" });
+    await page.until(`${row}.classList.contains("working") && ${row}.querySelector(".spin")`, "the spinner");
+    hook(three, "PermissionRequest", { tool_name: "Bash", tool_input: { command: "npm test" } });
+    await page.until(`${row}.classList.contains("needs") && ${row}.querySelector(".l2").textContent === "Allow Bash? npm test"`, "the question on the row");
+    await page.until(`document.querySelector('[data-pane="${three}"].need .note').textContent.startsWith("Needs permission")`, "the ring");
+    await page.until("document.querySelector('.foot .n').textContent === '1 needs you'", "the footer");
+    await page.press("ctrl+shift+j");
+    await page.until(`muxboard.front() === ${three} && !document.querySelector(".pane.need")`, "the pane in front, without its ring");
+  });
+
+  await check("a question you leave unanswered is still open, and an answer settles it", async () => {
+    await page.press("alt+left");
+    await page.until(`document.querySelector('[data-pane="${three}"].need')`, "the ring again");
+    await page.press("ctrl+shift+j");
+    await page.until(`muxboard.front() === ${three}`, "the pane in front");
+    await page.type("1");
+    await page.press("alt+left");
+    await page.until(`muxboard.front() === ${one} && ${stateOf(three)} === "working"`, "work going on");
+    await sleep(200);
+    if (await page.eval("document.querySelector('.pane.need') !== null")) throw new Error("it still asks");
+    hook(three, "Stop", { last_assistant_message: "**All** tests pass.\n\nMore.", background_tasks: [] });
+    await page.until(`${row}.querySelector(".l2").textContent === "All tests pass."`, "the summary on the row");
+    await page.click(`[data-pane="${three}"] .host`);
+    await page.until(`${stateOf(three)} === "idle" && document.querySelector(".foot").hidden`, "nothing left to do");
+    await page.press("escape"); // Clears the "1" typed at the shell.
+    await page.press("alt+left");
+  });
+
+  await check("the desktop is told once, and only while the window is not in use", async () => {
+    tool(three, ["notify", "in the window"]);
+    await page.until(`${stateOf(three)} === "needs"`, "the need");
+    if (await page.eval("window.notices")) throw new Error("announced while the window has the focus");
+    await page.eval("document.hasFocus = () => false, dispatchEvent(new Event('blur')), 0");
+    tool(two, ["notify", "while away"]);
+    await page.until("window.notices?.length > 0", "a notification");
+    tool(two, ["notify", "again"]);
+    await sleep(300);
+    const texts = (await page.eval("window.notices")).map((n) => n.body);
+    if (texts.filter((text) => text !== "in the window").join() !== "while away") throw new Error(`it announced ${JSON.stringify(texts)}`);
+    await page.eval("delete document.hasFocus, dispatchEvent(new Event('focus')), 0");
+    tool(three, ["status", "set", "--workspace", String(await page.eval(`Number(${row}.dataset.ws)`)), "tests", "2 failing"]);
+    await page.until(`${row}.querySelector(".chip")?.textContent === "2 failing"`, "the chip");
+    for (const pane of [two, three]) await page.click(`[data-pane="${pane}"] .host`);
+    await page.click(`[data-pane="${one}"] .host`);
+    await page.until("document.querySelector('.foot').hidden", "nothing left to do");
   });
 
   await check("dragging a divider resizes both panes", async () => {

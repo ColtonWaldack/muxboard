@@ -146,3 +146,20 @@ export function displayPath(path: string, home: string): string {
   const rest = path.slice(home.length);
   return same && (rest === "" || /^[\\/]/.test(rest)) ? `~${rest}` : path;
 }
+
+/** Longest a need can have waited and still be news worth a desktop notification. */
+const FRESH_MS = 5_000;
+
+/** Desktop notifications for panes that have just come to need you. Remembers them in `told`. */
+export function announcements(model: Model, told: Set<string>, now: number): { title: string; body: string }[] {
+  return model.workspaces.flatMap((workspace) =>
+    panesOf(model, workspace).flatMap((pane) => {
+      if (pane.state !== "needs" || now - pane.since > FRESH_MS) return [];
+      const key = `${pane.id}:${pane.since}`;
+      if (told.has(key)) return [];
+      told.add(key);
+      const repo = model.repos.find((r) => r.id === workspace.repo)?.name;
+      const title = workspace.branch && repo ? `${repo} / ${workspace.branch}` : workspaceName(workspace);
+      return [{ title, body: needText(pane) }];
+    }));
+}

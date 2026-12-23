@@ -21,7 +21,7 @@ export const backend: Backend = {
   ...browserWindow,
   settings: async () => {
     if (!__MB_LIVE__) throw new Error("Start the dev server with MB_LIVE_DIR set to a daemon's data folder.");
-    return { ...__MB_LIVE__, keymap: {}, notice: null };
+    return { ...__MB_LIVE__, keymap: {}, notification_sound: false, notice: null };
   },
   connect(h) {
     handlers = h;

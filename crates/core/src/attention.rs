@@ -13,8 +13,9 @@ pub enum AgentEvent {
     Prompt,
     /// The agent is waiting for an answer. `tool` identifies the call it is about, if known.
     Permission { text: String, tool: Option<String> },
-    /// A tool call finished, so whatever it needed permission for was answered.
-    ToolDone { tool: String },
+    /// A tool call finished, so whatever it needed permission for was answered. Unless one of
+    /// the agent's helpers made it, it also shows that the agent's turn is running.
+    ToolDone { tool: String, by_helper: bool },
     /// The turn is over.
     Done { text: String },
     /// The user stopped the turn.
@@ -64,9 +65,13 @@ impl Attention {
                 self.turn.get_or_insert(now);
                 self.ask(text, tool, now);
             }
-            AgentEvent::ToolDone { tool } => {
+            AgentEvent::ToolDone { tool, by_helper } => {
                 if self.asking().is_some_and(|need| need.tool.is_none() || need.tool.as_ref() == Some(&tool)) {
                     self.need = None;
+                }
+                if !by_helper {
+                    self.turn.get_or_insert(now);
+                    self.seen(); // News of an earlier turn is out of date.
                 }
             }
             AgentEvent::Done { text } => {
@@ -157,6 +162,10 @@ mod tests {
 
     fn permission(text: &str) -> AgentEvent {
         Permission { text: text.into(), tool: Some("Bash:1".into()) }
+    }
+
+    fn tool_done(tool: &str) -> AgentEvent {
+        ToolDone { tool: tool.into(), by_helper: false }
     }
 
     fn done(text: &str) -> AgentEvent {
@@ -251,24 +260,34 @@ mod tests {
     #[test]
     fn a_request_answered_elsewhere_is_settled_when_its_tool_finishes() {
         let mut pane = after(vec![Prompt, permission("Bash")]);
-        pane.agent(ToolDone { tool: "Read:9".into() }, AWAY, 30);
+        pane.agent(tool_done("Read:9"), AWAY, 30);
         assert_eq!(pane.state(AWAY), needs(NeedKind::Permission, "Bash", 20), "another tool in the same turn");
-        pane.agent(ToolDone { tool: "Bash:1".into() }, AWAY, 40);
+        pane.agent(tool_done("Bash:1"), AWAY, 40);
         assert_eq!(pane.state(AWAY), PaneState::Working { since: 10 });
     }
 
     #[test]
     fn a_request_without_a_known_tool_is_settled_by_any_tool() {
         let mut pane = after(vec![Prompt, Permission { text: "?".into(), tool: None }]);
-        pane.agent(ToolDone { tool: "Read:9".into() }, AWAY, 30);
+        pane.agent(tool_done("Read:9"), AWAY, 30);
         assert_eq!(pane.state(AWAY), PaneState::Working { since: 10 });
     }
 
     #[test]
-    fn a_finished_tool_says_nothing_about_a_turn_that_is_over() {
-        let pane = after(vec![Prompt, done("ok"), ToolDone { tool: "Bash:1".into() }]);
-        assert_eq!(pane.state(AWAY), needs(NeedKind::Done, "ok", 20));
-        assert_eq!(after(vec![ToolDone { tool: "Bash:1".into() }]).state(AWAY), PaneState::Idle);
+    fn an_agent_that_goes_on_by_itself_is_working_again() {
+        // It was woken up by a background task, or the event for its prompt got lost.
+        assert_eq!(after(vec![tool_done("Bash:1")]).state(AWAY), PaneState::Working { since: 10 });
+        assert_eq!(after(vec![Prompt, done("ok"), tool_done("Bash:1")]).state(AWAY), PaneState::Working { since: 30 });
+        assert_eq!(after(vec![Prompt, tool_done("Bash:1")]).state(AWAY), PaneState::Working { since: 10 });
+    }
+
+    #[test]
+    fn a_helper_finishing_a_tool_does_not_reopen_a_turn_that_is_over() {
+        let helper = ToolDone { tool: "Bash:1".into(), by_helper: true };
+        assert_eq!(after(vec![Prompt, done("ok"), helper.clone()]).state(AWAY), needs(NeedKind::Done, "ok", 20));
+        assert_eq!(after(vec![helper.clone()]).state(AWAY), PaneState::Idle);
+        let settled = after(vec![Prompt, permission("Bash"), helper]);
+        assert_eq!(settled.state(AWAY), PaneState::Working { since: 10 }, "but it settles its own question");
     }
 
     #[test]
@@ -276,7 +295,7 @@ mod tests {
         // Claude Code sends a second, vaguer notice about a prompt nobody has answered yet.
         let mut pane = after(vec![Prompt, permission("Bash: npm test"), Permission { text: "needs permission".into(), tool: None }]);
         assert_eq!(pane.state(AWAY), needs(NeedKind::Permission, "Bash: npm test", 20));
-        pane.agent(ToolDone { tool: "Read:9".into() }, AWAY, 40);
+        pane.agent(tool_done("Read:9"), AWAY, 40);
         assert_eq!(pane.state(AWAY), needs(NeedKind::Permission, "Bash: npm test", 20));
     }
 
