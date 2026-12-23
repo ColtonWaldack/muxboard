@@ -109,6 +109,22 @@ await gate(async () => {
     await page.until("document.querySelector('.foot').hidden", "nothing left to do");
   });
 
+  await check("a pane that shrinks does not cover the one beside it", async () => {
+    // Its terminal follows a moment later, and only the one with the keyboard lies on top.
+    await page.click(`[data-pane="${one}"] .host`);
+    await page.until(`muxboard.front() === ${one}`, "focus on the left pane");
+    const from = await page.middle(".divider.right");
+    from.y /= 2; // The middle is where the other divider meets this one.
+    await page.mouse("mouseMoved", from);
+    await page.mouse("mousePressed", from);
+    const to = { x: from.x - 200, y: from.y };
+    await page.mouse("mouseMoved", to);
+    await page.mouse("mouseReleased", to);
+    const over = await page.eval(`document.elementFromPoint(${from.x - 60}, ${from.y}).closest(".pane")?.dataset.pane`);
+    await page.drag(to, from);
+    if (over === String(one)) throw new Error("a click there would go to the wrong pane");
+  });
+
   await check("dragging a divider resizes both panes", async () => {
     const before = await page.eval(`muxboard.panes.term(${one}).host.offsetWidth`);
     const from = await page.middle(".divider.right");

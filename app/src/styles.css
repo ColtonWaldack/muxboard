@@ -106,7 +106,7 @@ kbd {
 /* ---------- panes ---------- */
 /* Isolated, because xterm.js stacks its layers with z-index, which would cover the notice. */
 .grid { flex: 1; min-height: 0; position: relative; overflow: hidden; isolation: isolate; }
-.pane { position: absolute; background: var(--term); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.pane { position: absolute; overflow: hidden; background: var(--term); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .pane.left-edge { border-left: 1px solid var(--div); }
 .pane.top-edge { border-top: 1px solid var(--div); }
 .ph { height: 34px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; font-size: 12px; color: var(--t3); }

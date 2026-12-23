@@ -169,6 +169,7 @@ await gate(async () => {
   });
 
   await check("a dropped file types its path into the pane it was dropped on", async () => {
+    const cols = await page.eval(`${term(pane)}.size.cols`);
     await page.press("alt+shift+=");
     await paneCount(2);
     const other = await page.until(`muxboard.front() !== ${pane} && muxboard.front()`, "the new pane in front");
@@ -181,6 +182,8 @@ await gate(async () => {
     await page.click(`[data-pane="${other}"] .host`);
     await page.press("ctrl+shift+w");
     await paneCount(1);
+    await page.until(`${term(pane)}?.size.cols === ${cols}`, "the dropped-on pane to have all the room again");
+    await sleep(200); // Until the shell knows as well.
   });
 
   if (windows) {
