@@ -1,78 +1,152 @@
+<div align="center">
+
+<img src="docs/media/logo.png" width="96" alt="" />
+
 # muxboard
 
-A local-only terminal manager built around one question: which agent needs me?
+**Run many coding agents side by side, and see at a glance which one needs you.**
 
-- Design: `docs/design.md`
-- Plan: `docs/design.md`
-- Checking a version by hand: `docs/smoke.md`
+A local-only alternative to [cmux](https://github.com/manaflow-ai/cmux) for macOS **and** Windows.<br />
+No account, no telemetry, no online calls.
+
+![macOS and Windows](https://img.shields.io/badge/macOS%20%7C%20Windows-2f6feb)
+![Works offline](https://img.shields.io/badge/works-offline-2ea043)
+![No telemetry](https://img.shields.io/badge/telemetry-none-2ea043)
+![Rust and Tauri 2](https://img.shields.io/badge/Rust-Tauri%202-b7410e)
+
+**[Download](https://github.com/ColtonWaldack/muxboard/releases/latest)** · [Features](#features) · [Offline](#offline-by-design) · [Security](#security) · [Compared with cmux](#compared-with-cmux) · [Keys](#keys)
+
+<img src="docs/media/attention.gif" width="900" alt="Two agents start to need attention: an amber dot appears in the sidebar and an amber ring around the pane. Pressing Command J goes to the one that has waited longest, then to the next." />
+
+</div>
+
+With five agents running, the hard part is noticing which one has stopped to ask you something. muxboard is a terminal built around that question. Agents work in ordinary terminals. The moment one needs a permission or has finished, its tab turns amber and says why, and one key takes you to whoever has waited longest.
+
+## Features
+
+<table>
+<tr>
+<td width="36%" valign="top">
+<h3>Folders and named tabs</h3>
+Sort your work into folders you name. Drag tabs between them, rename anything with a double click, and collapse what you don't need. A tab takes the name its agent gives the session, so you can tell "CSV import" from "VAT rounding" without opening either.
+</td>
+<td><img src="docs/media/folders.gif" alt="A new folder called Billing is made, two tabs are dragged into it, and a tab is renamed." /></td>
+</tr>
+<tr>
+<td width="36%" valign="top">
+<h3>A worktree per task</h3>
+One dialog makes a git worktree, runs your setup command, lays out the panes and starts Claude Code or Codex in it, so agents stop stepping on each other's files. Branches are never deleted.
+</td>
+<td><img src="docs/media/worktree.gif" alt="A new worktree is made for a branch, with Claude Code in one pane and the tests in another. Then the command palette finds the project's test command." /></td>
+</tr>
+</table>
+
+- **Status you can trust.** It comes from the agent's own hooks (Claude Code and Codex) or from standard notification sequences. It is never guessed from output.
+- **Terminals that outlive the window.** Close the window, or lose it to a crash, and your agents keep working. Open it again and everything is where it was.
+- **Split panes** with a draggable divider, full keyboard control, and a command palette for the rest.
+- **Desktop notifications** when an agent needs you and you are looking elsewhere.
+- **Project commands** in a `.muxboard.json`, which run only after you have approved the file.
+- **Scriptable.** `muxboard notify`, `split`, `send`, `tab` and `status` work from any script or hook.
+- **Clickable paths.** Ctrl+click (⌘click) opens `src/main.rs:42` in your editor at that line.
+- **At home on both systems.** PowerShell, bash, zsh and WSL, light and dark, native window controls.
+- **Small.** The Windows installer is 3 MB. Twelve idle terminals use under 1% of one processor core ([measurements](docs/performance.md)).
 
 ## Install
 
-```
-cd app
-npm ci
-npm run bundle
+Get the file for your system from the **[latest release](https://github.com/ColtonWaldack/muxboard/releases/latest)**. `SHA256SUMS.txt` beside it lets you check the download.
+
+| | File | On the first start |
+|---|---|---|
+| **Windows** | `muxboard_…_x64-setup.exe` | The installer is not signed yet, so SmartScreen warns. Choose *More info*, then *Run anyway*. It installs for your account only. |
+| **macOS 13+** | `muxboard_…_universal.dmg` | Not notarized yet, so macOS blocks it once. Allow it under *System Settings → Privacy & Security → Open Anyway*. For Apple silicon and Intel. |
+
+Then let muxboard hear from your agents. In one of its terminals:
+
+```sh
+muxboard hooks install claude    # add --dry-run to see the change first
+muxboard hooks install codex     # then approve them in Codex with /hooks
 ```
 
-On a Mac, follow `docs/build-mac.md`. On Windows this makes an installer in `target/release/bundle/nsis`; the first run downloads the tool that builds it. It installs for your account only and is not signed, so Windows may warn about an unknown publisher. Before uninstalling, run `muxboard hooks uninstall claude` (and `codex`) in a pane, or the agents go on calling a program that is gone. With `npm run bundle -- --no-bundle` it leaves two programs in `target/release` instead, `muxboard-app.exe` and `muxboard.exe`, which work from any folder as long as they stay together.
+`muxboard hooks uninstall claude` takes them out again. Do that before you remove the app.
 
-Closing the window can leave the background process and its terminals running. `muxboard stop` ends both.
+## Offline by design
+
+muxboard has no server to talk to. There is no account, no telemetry, no crash reporting and no update check. No networking library is built into it, and its window may load only its own files.
+
+Every release is installed on a clean Windows and a clean Mac, opened, and watched. If it connects to another computer, the release fails.
+
+What still goes online is what you run in it. Agents such as Claude Code talk to their own services, and a web address you Ctrl+click opens in your browser. On a PC without Microsoft's WebView2, which is part of Windows 11, the *installer* fetches it from Microsoft once.
+
+Your layout, tab names and settings are plain files in your own data folder. Terminal output and prompts are never written to disk.
+
+## Security
+
+A terminal shows text from everywhere: logs, web pages, other people's repos, whatever an agent prints. muxboard is built to treat all of it as hostile.
+
+| If someone… | then |
+|---|---|
+| prints escape sequences at you | they cannot type into your shell, read or set your clipboard, or make your PC contact another computer |
+| puts something nasty in your clipboard | control characters are removed, so a paste cannot break out and run. If pasted lines would run by themselves, you see them first and are asked |
+| hands you a repo with a `.muxboard.json` | nothing in it runs until you have seen every command and approved it, and any change asks again |
+| makes a link that lies | the real address shows before you open it. Files open in an editor and are never run |
+| has another account on your computer | the background process does not answer them, and the window checks that they have not taken its place |
+
+It never adds flags to your agents, never changes their permission mode, and puts nothing in front of them on your `PATH`.
+
+No software can promise to have no holes, and this one is young. It has had one security review, whose findings are fixed or documented. Dependencies are checked for known vulnerabilities before every release. [SECURITY.md](SECURITY.md) has the details, the limits, and how to report a problem.
+
+## Compared with cmux
+
+The idea comes from cmux. muxboard shares no code with it and is not affiliated with it. Choose cmux if you want its browser, SSH and cloud machines on a Mac. Choose muxboard if you want Windows, or a tool that stays on your computer.
+
+| | muxboard | cmux |
+|---|---|---|
+| Systems | macOS and Windows | macOS |
+| Shows which agent needs you | ✅ | ✅ |
+| Splits, vertical tabs, scripting | ✅ | ✅ |
+| Terminals keep running after you quit | ✅ always | With its optional tmux mode |
+| Telemetry | None | On unless you switch it off |
+| Update checks | None | Automatic |
+| Built-in browser, SSH, cloud machines | No | ✅ |
+| Built with | Rust, Tauri, xterm.js | Swift, AppKit, Ghostty |
+
+<sub>From cmux's public README and source on 23 December 2026 (version 0.65). Corrections are welcome.</sub>
 
 ## Keys
 
 | | Windows | macOS |
 |---|---|---|
-| Command palette | Ctrl+Shift+P | ⌘⇧P |
-| Next agent that needs you | Ctrl+Shift+J | ⌘J |
-| Open project, new worktree | Ctrl+Shift+O, Ctrl+Shift+N | ⌘O, ⌘⇧N |
+| **Next agent that needs you** | Ctrl+Shift+J | ⌘J |
+| **Command palette** | Ctrl+Shift+P | ⌘⇧P |
 | New tab, next, previous | Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab | ⌘T, ⌃Tab, ⌃⇧Tab |
 | Split right, split down, close pane | Alt+Shift+=, Alt+Shift+-, Ctrl+Shift+W | ⌘D, ⌘⇧D, ⌘W |
 | Move between panes | Alt+arrows | ⌥⌘ arrows |
+| Open project, new worktree | Ctrl+Shift+O, Ctrl+Shift+N | ⌘O, ⌘⇧N |
+
+<details>
+<summary>All the others</summary>
+
+| | Windows | macOS |
+|---|---|---|
 | Tab 1 to 9, from the top of the sidebar | Ctrl+Alt+1 to 9 | ⌘1 to ⌘9 |
+| Rename the folder or tab that has the focus | F2 | F2 |
 | Copy, paste | Ctrl+C with text selected, Ctrl+V, or a right click | ⌘C, ⌘V |
 | Find, clear scrollback | Ctrl+Shift+F, Ctrl+Shift+K | ⌘F, ⌘K |
 | Larger, smaller, normal text | Ctrl+=, Ctrl+-, Ctrl+0 | ⌘=, ⌘-, ⌘0 |
 | Open the folder in the editor | Ctrl+Shift+E | ⌘⇧E |
 | Settings, sidebar | Ctrl+comma, Ctrl+Shift+B | ⌘comma, ⌘B |
+| New line in Claude Code and Codex | Shift+Enter | ⇧Enter |
 
-Ctrl+click (⌘click) opens files and web addresses in the output. Files dropped on a pane type their path. In Claude Code and Codex, Shift+Enter starts a new line.
+</details>
 
-## Build
+## Make it yours
 
-Needs Rust through rustup (the toolchain is pinned in `rust-toolchain.toml`) and Node 24.
+<details>
+<summary><b>Project commands and worktree setup</b> (<code>.muxboard.json</code>)</summary>
 
-```
-cargo build
-cargo test
-```
+<br />
 
-## Folders and tabs
-
-The sidebar holds tabs, in folders. "New folder" makes one. Double-click a folder or a tab to rename it, or press F2 on it. Drag tabs and folders to where you want them. A right click, or the ⋯ beside a folder's name, has the rest. Deleting a folder keeps its tabs.
-
-"Open project" opens one tab. A tab of a git repo starts in a folder named after the repo, unless you opened it in a folder of your own.
-
-A tab without a name of yours is called what its agent calls the session. Until the agent has said, it is your first prompt, and without an agent the branch or the folder. `muxboard tab rename <name>` names a tab from inside it.
-
-## Agents
-
-muxboard learns what an agent is doing from the agent's own hooks. Add them once per agent:
-
-```
-muxboard hooks install claude --dry-run   # shows what it would add
-muxboard hooks install claude
-muxboard hooks install codex              # then approve them in Codex with /hooks
-```
-
-`muxboard hooks uninstall claude` takes them out again. `muxboard --help` lists the rest.
-
-## Worktrees
-
-In a tab of a git repo, Ctrl+Shift+N (⌘⇧N) makes a new worktree in `<repo>.worktrees/`, from a new or an existing branch, and starts a shell, Claude Code or Codex in it. "Open worktree…", in the folder's menu and the command palette, lists the ones the repo already has. Closing the last tab of a worktree offers to remove the worktree as well. Branches are never deleted.
-
-## Project commands
-
-A `.muxboard.json` in the repo adds commands to the command palette and prepares new worktrees:
+Put this in a repo to add commands to the palette and to prepare new worktrees. All of it is optional.
 
 ```json
 {
@@ -87,11 +161,16 @@ A `.muxboard.json` in the repo adds commands to the command palette and prepares
 }
 ```
 
-All of it is optional. Nothing in the file runs until you have approved it, and every change to it has to be approved again. `setup` runs first. If it fails, the rest is not started.
+`setup` runs first. If it fails, the rest is not started. New worktrees go to `<repo>.worktrees/`. Closing the last tab of one offers to remove it as well.
 
-## Settings
+</details>
 
-Ctrl+comma (⌘comma) opens `config.json`. Changes apply when you come back to the window. The file is in `%APPDATA%\muxboard`, or in `~/Library/Application Support/muxboard` on a Mac.
+<details>
+<summary><b>Settings</b> (<code>config.json</code>)</summary>
+
+<br />
+
+Ctrl+comma (⌘comma) opens the file. Changes apply when you come back to the window. It is in `%APPDATA%\muxboard`, or in `~/Library/Application Support/muxboard` on a Mac.
 
 ```json
 {
@@ -108,38 +187,44 @@ Ctrl+comma (⌘comma) opens `config.json`. Changes apply when you come back to t
 }
 ```
 
-`start` is what the new worktree dialog offers besides a shell. For an `editor` that muxboard does not know, say where the file goes: `["idea", "--line", "{line}", "{file}"]`. The names for `keymap` are at the top of `app/src/keymap.ts`.
+`start` is what the new worktree dialog offers besides a shell. For an `editor` that muxboard does not know, say where the file goes: `["idea", "--line", "{line}", "{file}"]`. The names for `keymap` are at the top of [`keymap.ts`](app/src/keymap.ts).
 
 Shell integration is how muxboard knows a terminal's folder and running command. It works in PowerShell, bash, zsh, and bash or zsh inside WSL, after your own startup files.
 
-## Checks
+</details>
 
-Interface checks run in a headless browser and open no window:
+<details>
+<summary><b>Scripting</b> (<code>muxboard</code>)</summary>
 
+<br />
+
+Commands act on the terminal they run in, or on another with `--pane`.
+
+| Command | Does |
+|---|---|
+| `muxboard notify "Deploy finished"` | Marks the pane as needing you |
+| `muxboard status set tests "2 failing"` | Shows a short text on the tab's row. `status clear tests` removes it |
+| `muxboard split right -- npm run dev` | Splits the pane and runs a command in the new one |
+| `muxboard tab new --name Logs` | Opens a tab. `tab rename` names one |
+| `muxboard send --enter "npm test"` | Types into a pane |
+| `muxboard list --json` | Lists every pane with its state and folder |
+| `muxboard stop` | Ends the background process and every terminal |
+
+Any other tool can call for you with the notification sequences OSC 9, 99 and 777.
+
+</details>
+
+## Build it yourself
+
+Needs [Rust](https://rustup.rs) and Node 24.
+
+```sh
+git clone https://github.com/ColtonWaldack/muxboard.git
+cd muxboard/app
+npm ci
+npm run bundle
 ```
-cd app
-npm install
-npm test                     # unit tests
-node scripts/gate.mjs        # end to end, against a real daemon and real shells
-node scripts/gate-repos.mjs 1     # the same for branches, worktrees and project commands
-node scripts/gate-terminal.mjs 2  # and for copy, paste, find, links and settings
-node scripts/perf.mjs 3           # speed with 12 panes, see docs/performance.md
-node scripts/shots.mjs out   # screenshots of a sample scene
-```
 
-If an older standalone Rust is earlier on `PATH`, put `~/.cargo/bin` first so rustup's cargo is used.
+[Development](docs/development.md) covers the tests and running it from source, and [Building on a Mac](docs/build-mac.md) the rest. The [design](docs/design.md) explains why things are the way they are.
 
-On Windows, `MUXBOARD_TEST_WSL=1` adds the tests that need a WSL distribution named Ubuntu. Run those by themselves with `cargo test wsl`: WSL is slow to answer while every other test is running.
-
-## Run it while developing
-
-The app starts the `muxboard` binary that sits beside it, so build that first.
-
-```
-cargo build -p muxboard
-cd app
-npm install
-npm run tauri dev
-```
-
-A build of its own keeps its hands off the one you use if `MUXBOARD_DATA_DIR` names another folder.
+<sub>The recordings show the real interface with sample data.</sub>

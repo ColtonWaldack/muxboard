@@ -3,19 +3,22 @@
 // its own number:  node scripts/gate.mjs 2
 
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaults } from "../src/keymap.ts";
 import { app, sleep, startBrowser, startVite, until } from "./browser.mjs";
 
 export const windows = process.platform === "win32";
-export const prompt = windows ? "PS " : "$";
+const mac = process.platform === "darwin";
+export const prompt = windows ? "PS " : mac ? "%" : "$";
 /** A folder for this run, removed afterwards. */
 export const root = mkdtempSync(join(tmpdir(), "mb-gate-"));
 /** The daemon's data folder. */
 export const data = join(root, "data");
 mkdirSync(data);
+// What a Mac gives its users. The bash that comes with it cannot say when a command starts.
+if (mac) writeFileSync(join(data, "config.json"), JSON.stringify({ shell: ["/bin/zsh"] }));
 
 // MB_MUXBOARD names another build.
 const muxboard = process.env.MB_MUXBOARD ?? join(app, "../target/debug", windows ? "muxboard.exe" : "muxboard");
@@ -26,7 +29,7 @@ process.on("exit", () => daemon.kill());
 const slot = Number(process.argv[2] ?? 0);
 const [vite, browser] = await Promise.all([startVite(1440 + slot, { MB_LIVE_DIR: data }), startBrowser(9440 + slot)]);
 export const page = browser;
-if (process.platform === "darwin") {
+if (mac) {
   // The gates press the keys of Windows. On a Mac the same actions have others.
   const [there, here] = [defaults("windows"), defaults("macos")];
   const same = { "ctrl+shift+c": "cmd+c", "ctrl+v": "cmd+v" };
