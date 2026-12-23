@@ -12,7 +12,8 @@ export const windows = process.platform === "win32";
 export const prompt = windows ? "PS " : "$";
 /** A folder for this run, removed afterwards. */
 export const root = mkdtempSync(join(tmpdir(), "mb-gate-"));
-const data = join(root, "data");
+/** The daemon's data folder. */
+export const data = join(root, "data");
 mkdirSync(data);
 
 const muxboard = join(app, "../target/debug", windows ? "muxboard.exe" : "muxboard");

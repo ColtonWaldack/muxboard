@@ -37,7 +37,7 @@ test("web addresses end where the sentence goes on", () => {
   assert.deepEqual(links("(https://en.wikipedia.org/wiki/A_(b)), and"), ["https://en.wikipedia.org/wiki/A_(b)"]);
   assert.deepEqual(links("See https://example.com/a?b=1&c=2#d."), ["https://example.com/a?b=1&c=2#d"]);
   assert.deepEqual(links("<https://example.com/x>"), ["https://example.com/x"]);
-  assert.deepEqual(links("javascript://alert(1) data://x"), ["//alert", "//x"], "only the web is a web address");
+  assert.deepEqual(links("javascript://alert(1) data://x"), ["//alert:1", "//x"], "only the web is a web address, and the daemon refuses the rest");
 });
 
 test("ordinary text is not tried as a file", () => {

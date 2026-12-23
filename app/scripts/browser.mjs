@@ -40,7 +40,7 @@ export async function startVite(port, env = {}) {
 const MODIFIER = { alt: 1, ctrl: 2, cmd: 4, shift: 8 };
 const KEYS = {
   "=": ["Equal", 187], "-": ["Minus", 189], left: ["ArrowLeft", 37], up: ["ArrowUp", 38], right: ["ArrowRight", 39],
-  down: ["ArrowDown", 40], tab: ["Tab", 9], enter: ["Enter", 13], escape: ["Escape", 27],
+  down: ["ArrowDown", 40], ",": ["Comma", 188], tab: ["Tab", 9], enter: ["Enter", 13], escape: ["Escape", 27],
 };
 
 export async function startBrowser(port, scale = 1) {
@@ -101,8 +101,8 @@ export async function startBrowser(port, scale = 1) {
       await page.until("document.querySelector('.pane') !== null", "the first pane");
     },
     theme: (value) => send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }] }),
-    /** Presses a chord such as "ctrl+shift+p". */
-    async press(chord) {
+    /** Presses a chord such as "ctrl+shift+p". A real browser also edits, which `commands` stands for. */
+    async press(chord, commands = []) {
       const parts = chord.split("+");
       const name = parts.pop();
       const modifiers = parts.reduce((bits, part) => bits | MODIFIER[part], 0);
@@ -110,7 +110,7 @@ export async function startBrowser(port, scale = 1) {
       const [code, vk] = KEYS[name] ?? [letter ? `Key${name.toUpperCase()}` : `Digit${name}`, name.toUpperCase().charCodeAt(0)];
       const key = letter ? (parts.includes("shift") ? name.toUpperCase() : name) : name.length === 1 ? name : code;
       const event = { modifiers, key, code, windowsVirtualKeyCode: vk };
-      await send("Input.dispatchKeyEvent", { type: name === "enter" ? "keyDown" : "rawKeyDown", ...(name === "enter" && { text: "\r" }), ...event });
+      await send("Input.dispatchKeyEvent", { type: name === "enter" ? "keyDown" : "rawKeyDown", ...(name === "enter" && { text: "\r" }), commands, ...event });
       await send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
     },
     type: (text) => send("Input.insertText", { text }),
@@ -123,12 +123,14 @@ export async function startBrowser(port, scale = 1) {
     mouse: (type, { x, y }, clickCount = 1) => send("Input.dispatchMouseEvent", {
       type, x, y, button: type === "mouseMoved" ? "none" : "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount,
     }),
-    async click(selector, count = 1) {
-      const at = await page.middle(selector);
-      await page.mouse("mouseMoved", at);
+    click: async (selector, count = 1) => page.clickAt(await page.middle(selector), { count }),
+    hover: (at) => page.mouse("mouseMoved", at),
+    async clickAt({ x, y }, { count = 1, button = "left", modifiers = [] } = {}) {
+      const event = { x, y, modifiers: modifiers.reduce((bits, name) => bits | MODIFIER[name], 0) };
+      await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...event });
       for (let n = 1; n <= count; n++) {
-        await page.mouse("mousePressed", at, n);
-        await page.mouse("mouseReleased", at, n);
+        await send("Input.dispatchMouseEvent", { type: "mousePressed", button, buttons: button === "right" ? 2 : 1, clickCount: n, ...event });
+        await send("Input.dispatchMouseEvent", { type: "mouseReleased", button, buttons: 0, clickCount: n, ...event });
       }
     },
     async drag(from, to) {

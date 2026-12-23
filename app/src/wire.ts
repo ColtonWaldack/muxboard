@@ -6,12 +6,30 @@ import type { Id, Model } from "./model.ts";
 export type Reply = { type: "reply"; id: number; ok: boolean; error?: string; data?: unknown };
 export type ServerMsg = Reply | { type: "model"; model: Model } | { type: "disconnected" };
 
-export type Settings = {
-  home: string;
-  platform: string;
+export type Environment = { home: string; platform: string };
+
+/** The user's settings. Mirrors `Config` in crates/core/src/config.rs, as far as it matters here. */
+export type Config = {
   keymap: Record<string, string | null>;
   notification_sound: boolean;
+  start: { name: string; command: string }[];
+  font_family: string;
+  font_size: number;
+  ui_zoom: number;
+  scrollback: number;
+};
+
+export type Settings = {
+  config: Config;
+  /** What is wrong with the settings file. The settings are then the last ones that were right. */
+  mistake: string | null;
+  /** Something that happened when the background process started. */
   notice: string | null;
+};
+
+/** Used only when there is no background process to ask. */
+export const DEFAULT_CONFIG: Config = {
+  keymap: {}, notification_sound: false, start: [], font_family: "", font_size: 13, ui_zoom: 1, scrollback: 10_000,
 };
 
 export type Handlers = {
@@ -25,14 +43,29 @@ export type Handlers = {
 export type Request = { type: string } & Record<string, unknown>;
 
 export interface Backend {
-  settings(): Promise<Settings>;
+  environment(): Promise<Environment>;
+  /** Starts the background process if there is none. */
   connect(handlers: Handlers): Promise<void>;
   /** Resolves with the reply's data, or rejects with the daemon's error text. */
   request<T = unknown>(request: Request): Promise<T>;
+  /** Sends a request that gets no reply. */
+  tell(request: Request): void;
   /** Types text into a pane. */
   write(pane: Id, data: string): void;
   /** Lets the user choose a folder. Null if they changed their mind. */
   pickFolder(): Promise<string | null>;
+  /** Opens a file in the user's editor, or a folder. */
+  openPath(path: string, line: number | null): Promise<void>;
+  /** Opens a web address in the user's browser. */
+  openUrl(url: string): Promise<void>;
+  /** Calls `drop` when files are dropped on the window, with the place in page coordinates. */
+  onDrop(drop: (paths: string[], x: number, y: number) => void): void;
+  /** Sets the size of the whole interface. */
+  setZoom(factor: number): void;
+  /** Whether a background process answers, without starting one. */
+  running(): Promise<boolean>;
+  /** Ends the background process, whatever version it is. */
+  stopDaemon(): Promise<void>;
   /** Shows a desktop notification. */
   notify(title: string, body: string, sound: boolean): void;
   /** Calls `ask` when the user wants to close the window, which stays open until `closeWindow`. */

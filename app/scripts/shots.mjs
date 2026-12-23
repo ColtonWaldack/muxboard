@@ -31,11 +31,18 @@ try {
   await page.eval(`void dispatchEvent(new Event("mb-close-requested"))`);
   await shot("keep-running");
   await page.press("escape");
+  await page.press("ctrl+shift+f");
+  await page.type("test");
+  await shot("find");
+  await page.press("escape");
   await page.theme("light");
   await shot("main-light");
   await page.theme("dark");
   await page.goto(`${vite.url}?mock&platform=macos`);
   await shot("main-macos");
+  await page.send("Page.navigate", { url: `${vite.url}?mock&old` });
+  await page.until("document.querySelector('dialog[open]')", "the question about the old version");
+  await shot("old-version");
   console.log(`saved to ${out}`);
   if (page.complaints.length) console.log(`the page complained:\n${[...new Set(page.complaints)].join("\n")}`);
 } finally {

@@ -1,9 +1,9 @@
 // The scene from the mockups, for looking at the interface without a daemon. Requests are
 // accepted and ignored, apart from attaching to a pane, which prints that pane's text.
-// Options in the page address: &platform=macos|windows
+// Options in the page address: &platform=macos|windows, and &old for a background process of another version
 
 import type { Id, Model, Pane, PaneState, Tab, Tree, Workspace } from "../model.ts";
-import type { Backend, Handlers } from "../wire.ts";
+import { type Backend, DEFAULT_CONFIG, type Handlers } from "../wire.ts";
 import { browserWindow } from "./window.ts";
 
 const HOME = "/Users/sam";
@@ -113,7 +113,9 @@ const text: Record<Id, string[]> = {
   ],
 };
 
+const mode = new URLSearchParams(location.search);
 const answers: Record<string, unknown> = {
+  settings: { config: { ...DEFAULT_CONFIG, start: [{ name: "Claude Code", command: "claude" }, { name: "Codex", command: "codex" }] }, mistake: null, notice: null },
   branches: { local: ["feat/csv-import", "main", "fix/rounding-errors"], remote: ["origin/main"], current: "main" },
   project: {
     content: "", trusted: false, project: {
@@ -131,14 +133,11 @@ let handlers: Handlers | null = null;
 
 export const backend: Backend = {
   ...browserWindow,
-  settings: async () => ({
-    home: HOME,
-    platform: new URLSearchParams(location.search).get("platform") ?? "windows",
-    keymap: {},
-    notification_sound: false,
-    notice: null,
-  }),
-  connect: async (h) => void (handlers = h),
+  environment: async () => ({ home: HOME, platform: mode.get("platform") ?? "windows" }),
+  async connect(h) {
+    if (mode.has("old")) throw new Error("protocol version mismatch: the daemon speaks 3, the client 4");
+    handlers = h;
+  },
   async request<T>(request: { type: string } & Record<string, unknown>) {
     if (request.type === "subscribe") handlers?.onModel(structuredClone(model));
     if (request.type === "attach") {
@@ -147,6 +146,7 @@ export const backend: Backend = {
     }
     return answers[request.type] as T;
   },
+  tell() {},
   write() {},
 };
 if (!localStorage.getItem("selected")) localStorage.setItem("selected", String(csv.id));

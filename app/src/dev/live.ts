@@ -1,9 +1,9 @@
 // Drives a real daemon from a browser page, through the dev server (see dev/bridge.ts).
 
-import { type Backend, type Handlers, Replies, type ServerMsg, type Settings } from "../wire.ts";
+import { type Backend, type Environment, type Handlers, Replies, type ServerMsg } from "../wire.ts";
 import { browserWindow } from "./window.ts";
 
-declare const __MB_LIVE__: Pick<Settings, "home" | "platform"> | null;
+declare const __MB_LIVE__: Environment | null;
 
 const hot = import.meta.hot!;
 const replies = new Replies();
@@ -19,9 +19,9 @@ hot.on("mb:bytes", ({ pane, data, replay }: { pane: number; data: string; replay
 
 export const backend: Backend = {
   ...browserWindow,
-  settings: async () => {
+  environment: async () => {
     if (!__MB_LIVE__) throw new Error("Start the dev server with MB_LIVE_DIR set to a daemon's data folder.");
-    return { ...__MB_LIVE__, keymap: {}, notification_sound: false, notice: null };
+    return __MB_LIVE__;
   },
   connect(h) {
     handlers = h;
@@ -36,5 +36,6 @@ export const backend: Backend = {
     });
   },
   request: (request) => replies.send(request, (json) => hot.send("mb:control", json)),
+  tell: (request) => hot.send("mb:control", JSON.stringify({ id: 0, ...request })),
   write: (pane, data) => hot.send("mb:input", { pane, data }),
 };

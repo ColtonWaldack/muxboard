@@ -3,7 +3,7 @@
 import { h, icon } from "./dom.ts";
 import { clampRatio, layout, type Rect, type SplitRect } from "./layout.ts";
 import type { Dir, Id, Model, Pane, Tab } from "./model.ts";
-import { displayPath, programName, waitText } from "./status.ts";
+import { commandName, displayPath, programName, waitText } from "./status.ts";
 import { TermView } from "./term.ts";
 
 export type PaneHooks = {
@@ -125,6 +125,7 @@ export class Panes {
       view.note.textContent = `${pane.kind === "permission" ? "Needs permission" : "Waiting for you"} · ${waitText(now - pane.since)}`;
     }
     view.term.exited = pane.exit_code !== null;
+    view.term.agent = /^(claude|codex)$/i.test(commandName(pane.running ?? ""));
     view.exit.hidden = pane.exit_code === null;
     view.exit.textContent = `${pane.exit_code === -1 ? "Did not start" : `Exited with code ${pane.exit_code}`}. Press Enter to restart.`;
   }

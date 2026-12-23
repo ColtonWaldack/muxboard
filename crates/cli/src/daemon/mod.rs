@@ -127,6 +127,13 @@ pub struct Daemon {
 type Answer = Result<Option<Value>, String>;
 
 pub fn run() -> io::Result<()> {
+    // The app starts this in a process group of its own, for which Windows switches Ctrl+C off.
+    // That would pass on to every shell, so switch it back on.
+    // SAFETY: a plain call without pointers.
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 0);
+    }
     let dir = paths::data_dir();
     create_private_dir(&dir)?;
     if Client::connect_raw(&dir).is_ok() {

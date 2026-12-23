@@ -18,16 +18,14 @@ export type ProjectFile = {
   };
 };
 
-const STARTS = [
-  { label: "Shell", command: null },
-  { label: "Claude Code", command: "claude" },
-  { label: "Codex", command: "codex" },
-];
-
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** Asks what the worktree should be. `create` makes it, or returns false to go back to the dialog. */
-export function askNewWorktree(repo: Repo, home: string, branches: Promise<Branches>, create: (wanted: Wanted) => Promise<boolean>): void {
+export function askNewWorktree(
+  repo: Repo, home: string, agents: { name: string; command: string }[], branches: Promise<Branches>,
+  create: (wanted: Wanted) => Promise<boolean>,
+): void {
+  const choices = [{ name: "Shell", command: null }, ...agents];
   let known: Branches = { local: [], remote: [], current: null };
   let busy = false;
   const branch = h("input", {
@@ -36,8 +34,8 @@ export function askNewWorktree(repo: Repo, home: string, branches: Promise<Branc
   const help = h("p", { class: "help", id: "wt-help" });
   const base = h("select", { class: "in", id: "wt-base", disabled: true });
   const last = localStorage.getItem("start");
-  const starts = STARTS.map(({ label }, i) =>
-    h("input", { type: "radio", name: "start", value: i, checked: STARTS.some((s) => s.label === last) ? label === last : i === 0 }));
+  const starts = choices.map(({ name }, i) =>
+    h("input", { type: "radio", name: "start", value: i, checked: choices.some((choice) => choice.name === last) ? name === last : i === 0 }));
   const folder = h("div", { class: "path" });
   const problem = h("p", { class: "problem", role: "alert" });
   const submit = h("button", { class: "btn pri", type: "submit" });
@@ -62,7 +60,7 @@ export function askNewWorktree(repo: Repo, home: string, branches: Promise<Branc
     field("Branch", "wt-branch", branch, help),
     field("Based on", "wt-base", h("div", { class: "pick" }, icon("branch"), base, icon("caret"))),
     field("Start with", null, h("div", { class: "seg", role: "radiogroup", "aria-label": "Start with" },
-      ...STARTS.map(({ label }, i) => h("label", {}, starts[i], h("span", {}, label))))),
+      ...choices.map(({ name }, i) => h("label", {}, starts[i], h("span", {}, name))))),
     field("Folder", null, folder),
     problem,
     h("div", { class: "btns" }, h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, "Cancel"), submit));
@@ -81,8 +79,8 @@ export function askNewWorktree(repo: Repo, home: string, branches: Promise<Branc
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (submit.disabled) return;
-    const start = STARTS[starts.findIndex((input) => input.checked)];
-    localStorage.setItem("start", start.label);
+    const start = choices[starts.findIndex((input) => input.checked)];
+    localStorage.setItem("start", start.name);
     busy = true;
     problem.textContent = "";
     draw();

@@ -6,6 +6,7 @@ export type ActionId =
   | "split_right" | "split_down" | "close_pane"
   | "focus_left" | "focus_right" | "focus_up" | "focus_down"
   | "close_workspace" | "new_worktree" | "remove_worktree"
+  | "copy" | "paste" | "find" | "clear" | "zoom_in" | "zoom_out" | "zoom_reset" | "open_editor" | "settings"
   | `workspace_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
 
 export type KeyPress = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey">;
@@ -71,6 +72,15 @@ export function defaults(platform: string): Record<ActionId, string | null> {
     focus_up: pick("alt+cmd+up", "alt+up"),
     focus_down: pick("alt+cmd+down", "alt+down"),
     close_workspace: null,
+    // On a Mac the Edit menu has these. Ctrl+C and Ctrl+V are in term.ts, because they depend on
+    // whether text is selected.
+    copy: pick("", "ctrl+shift+c") || null,
+    paste: null,
+    find: pick("cmd+f", "ctrl+shift+f"),
+    clear: pick("cmd+k", "ctrl+shift+k"),
+    zoom_in: pick("cmd+=", "ctrl+="), zoom_out: pick("cmd+-", "ctrl+-"), zoom_reset: pick("cmd+0", "ctrl+0"),
+    open_editor: pick("cmd+shift+e", "ctrl+shift+e"),
+    settings: pick("cmd+,", "ctrl+,"),
     workspace_1: workspace(1), workspace_2: workspace(2), workspace_3: workspace(3),
     workspace_4: workspace(4), workspace_5: workspace(5), workspace_6: workspace(6),
     workspace_7: workspace(7), workspace_8: workspace(8), workspace_9: workspace(9),

@@ -272,12 +272,15 @@ await gate(async () => {
     await until(() => daemon.exitCode !== null, "the daemon to end");
   });
 
-  await check("a lost connection offers to reconnect, whatever is pressed next", async () => {
-    const offered = "document.querySelector('#notice .btn')?.textContent === 'Reconnect'";
+  await check("when the background process ends the window offers to start it again, whatever is pressed next", async () => {
+    const offered = "document.querySelector('#notice .btn')?.textContent === 'Start again' && document.documentElement.hasAttribute('data-disconnected')";
     await page.until(offered, "the notice");
     await page.press("ctrl+shift+t");
     await page.eval("muxboard.stopAll().catch(() => {})");
     await sleep(200);
     if (!(await page.eval(offered))) throw new Error("another notice replaced it");
+    await page.eval("window.before = true, 0");
+    await page.click("#notice .btn");
+    await page.until("!window.before", "a new page after a click on the button");
   });
 });

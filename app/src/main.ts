@@ -4,6 +4,7 @@ import { backend } from "./backend.ts";
 import type { Branches } from "./branches.ts";
 import { ask, dialogOpen, notice } from "./dialogs.ts";
 import { h } from "./dom.ts";
+import { quotePath } from "./links.ts";
 import { type ActionId, chordOf, keyLabel, resolve } from "./keymap.ts";
 import { neighbour, setRatio, type Side } from "./layout.ts";
 import type { Dir, Id, Model, Repo, Tab, Workspace } from "./model.ts";
@@ -13,16 +14,56 @@ import { Sidebar } from "./sidebar.ts";
 import { announcements, focusIn, groups, isRunning, longestWaiting, moves, nearest, panesOf, workspaceName } from "./status.ts";
 import "./styles.css";
 import { Tabs } from "./tabs.ts";
-import type { Request } from "./wire.ts";
+import { setFontSize, setUp, type TermView } from "./term.ts";
+import { DEFAULT_CONFIG, type Handlers, type Request, type Settings } from "./wire.ts";
 import { askApproval, askNewWorktree, type ProjectFile } from "./worktrees.ts";
 
-const settings = await backend.settings();
-document.documentElement.dataset.platform = settings.platform;
-const { bindings, problems } = resolve(settings.platform, settings.keymap);
+const { home, platform } = await backend.environment();
+document.documentElement.dataset.platform = platform;
+
+// The settings come from the background process, so the connection comes first. What it calls is
+// filled in at the end, once there is an interface.
+const handlers: Handlers = { onModel() {}, onOutput() {}, onDisconnected() {} };
+let settings: Settings = { config: DEFAULT_CONFIG, mistake: null, notice: null };
+let failure: unknown = null;
+try {
+  await backend.connect(handlers);
+  settings = await backend.request<Settings>({ type: "settings" });
+} catch (error) {
+  if (/version mismatch/.test(String(error))) await replaceOldDaemon();
+  failure = error;
+}
+const { config } = settings;
+backend.setZoom(config.ui_zoom);
+
+/** Offers to end a background process of another version. Ends in a new page or no window. */
+async function replaceOldDaemon(): Promise<never> {
+  const answer = await ask(
+    "muxboard has been updated",
+    "The background process is still the other version and does not work with this window. Restarting it ends the terminals that are running. Your folders, tabs and panes come back.",
+    [{ value: "quit", label: "Quit" }, { value: "restart", label: "Restart it" }],
+  );
+  if (answer !== "restart") backend.closeWindow();
+  else await backend.stopDaemon().then(() => location.reload(), (error) => notice(`It could not be ended: ${error}`));
+  return new Promise(() => {});
+}
+
+const { bindings, problems } = resolve(platform, config.keymap);
 const keyFor = (action: ActionId): string | undefined => {
   const chord = [...bindings].find(([, bound]) => bound === action)?.[0];
-  return chord && keyLabel(chord, settings.platform);
+  return chord && keyLabel(chord, platform);
 };
+
+/** Steps that the text was made larger or smaller by, on top of the size in the settings. */
+let zoom = Number(localStorage.getItem("zoom")) || 0;
+const fontSize = (): number => Math.min(72, Math.max(6, config.font_size + zoom));
+setUp(platform, { fontFamily: config.font_family, fontSize: fontSize(), scrollback: config.scrollback });
+
+function setZoom(steps: number): void {
+  zoom = steps;
+  localStorage.setItem("zoom", String(steps));
+  setFontSize(fontSize());
+}
 
 let model: Model | null = null;
 let selected: Id | null = Number(localStorage.getItem("selected")) || null;
@@ -108,7 +149,7 @@ function render(): void {
   tabs.render(model, workspace);
   empty.hidden = workspace !== null;
   panes.el.hidden = workspace === null;
-  panes.render(model, tab, settings.home, now);
+  panes.render(model, tab, home, now);
 
   const target = tab?.focused_pane ?? null;
   if (target === front) return;
@@ -134,7 +175,7 @@ const told = new Set<string>();
 
 function announce(): void {
   if (!model || document.hasFocus()) return;
-  for (const { title, body } of announcements(model, told, Date.now())) backend.notify(title, body, settings.notification_sound);
+  for (const { title, body } of announcements(model, told, Date.now())) backend.notify(title, body, config.notification_sound);
 }
 
 // ---------- actions ----------
@@ -212,7 +253,7 @@ function newWorktree(repo: Repo): void {
   const near = workspace?.repo === repo.id ? workspace : model?.workspaces.find((w) => w.repo === repo.id);
   if (!near) return;
   const branches = backend.request<Branches>({ type: "branches", repo: repo.id });
-  askNewWorktree(repo, settings.home, branches, async (wanted) => {
+  askNewWorktree(repo, home, config.start, branches, async (wanted) => {
     // A mistake in the project file is worth knowing, but the worktree can do without it.
     let mistake: unknown = null;
     const found = await projectOf(near).catch((error) => void (mistake = error));
@@ -267,9 +308,44 @@ async function runCommand(workspace: Workspace, { name, command, confirm }: Proj
   await send({ type: "run_command", workspace: workspace.id, name });
 }
 
+// ---------- files ----------
+
+const openPath = (path: string): Promise<void> => backend.openPath(path, null).catch(explain);
+
+backend.onDrop((paths, x, y) => {
+  const target = document.elementFromPoint(x, y)?.closest<HTMLElement>(".pane")?.dataset.pane;
+  const pane = model?.panes.find((p) => p.id === (target ? Number(target) : front));
+  const names = pane && paths.map((path) => quotePath(path, platform === "windows", pane.cwd)).filter((name) => name !== null);
+  if (!pane || !names || names.length === 0) return;
+  focusPane(pane.id);
+  panes.focusTerm(pane.id);
+  panes.term(pane.id)?.paste(`${names.join(" ")} `);
+});
+
+let shownMistake = settings.mistake;
+
+/** Takes in changed settings. Everything is in the background process, so a new page is enough. */
+async function checkSettings(): Promise<void> {
+  if (!connected || dialogOpen()) return;
+  const now = await backend.request<Settings>({ type: "settings" }).catch(() => null);
+  if (!now) return;
+  if (now.mistake !== null && now.mistake !== shownMistake) notice(now.mistake);
+  shownMistake = now.mistake;
+  if (JSON.stringify(now.config) !== JSON.stringify(config)) location.reload();
+}
+// Settings are read again when the window is, not when the file is saved. Add a file
+// watcher if editing them side by side matters.
+addEventListener("focus", () => void checkSettings());
+
+// The browser's own menu has nothing to offer here but reloading the page.
+addEventListener("contextmenu", (event) => {
+  if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
+});
+
 type Action = { title: string; run(): void; when?(): boolean };
 
 const inTab = (): boolean => current().tab !== null;
+const frontTerm = (): TermView | undefined => (front === null ? undefined : panes.term(front));
 const manyTabs = (): boolean => (current().workspace?.tabs.length ?? 0) > 1;
 
 function step(by: number): void {
@@ -350,6 +426,15 @@ const actions: Record<ActionId, Action> = {
       if (workspace?.is_worktree) void removeWorktree(workspace);
     },
   },
+  copy: { title: "Copy", when: () => frontTerm()?.hasSelection ?? false, run: () => void frontTerm()?.copy() },
+  paste: { title: "Paste", when: inTab, run: () => frontTerm()?.pasteClipboard() },
+  find: { title: "Find", when: inTab, run: () => frontTerm()?.find() },
+  clear: { title: "Clear scrollback", when: inTab, run: () => front !== null && void send({ type: "clear_history", pane: front }) },
+  zoom_in: { title: "Larger text", when: inTab, run: () => setZoom(zoom + 1) },
+  zoom_out: { title: "Smaller text", when: inTab, run: () => setZoom(zoom - 1) },
+  zoom_reset: { title: "Normal text size", when: () => zoom !== 0, run: () => setZoom(0) },
+  open_editor: { title: "Open folder in editor", when: inTab, run: () => void openPath(current().workspace!.folder) },
+  settings: { title: "Settings", run: () => void send<{ path: string }>({ type: "settings_file" }).then((file) => file && openPath(file.path)) },
   toggle_sidebar: { title: "Toggle sidebar", run: () => void document.documentElement.toggleAttribute("data-no-sidebar") },
   close_workspace: {
     title: "Close workspace",
@@ -416,27 +501,36 @@ if (import.meta.env.DEV) {
   Object.assign(window, { muxboard: { panes, model: () => model, front: () => front, closeWorkspace: () => run("close_workspace"), stopAll: () => backend.request({ type: "stop_all" }) } });
 }
 
-try {
-  await backend.connect({
-    onModel(next) {
-      const first = model === null;
-      if (model && selected !== null) remember(nearest(model, next, selected));
-      model = next;
-      applyInFlight();
-      render();
-      announce();
-      // An empty window on the very first start would be a dead end, so begin with a shell at home.
-      if (first && next.workspaces.length === 0) void openFolder(settings.home);
-    },
-    onOutput: (pane, data, replay) => panes.output(pane, data, replay),
-    onDisconnected() {
-      connected = false;
-      notice("Lost the connection to the muxboard background process.", { label: "Reconnect", run: () => location.reload() });
-    },
-  });
-  await backend.request({ type: "subscribe" });
-} catch (error) {
-  explain(error);
+Object.assign(handlers, {
+  onModel(next) {
+    const first = model === null;
+    if (model && selected !== null) remember(nearest(model, next, selected));
+    model = next;
+    applyInFlight();
+    render();
+    announce();
+    // An empty window on the very first start would be a dead end, so begin with a shell at home.
+    if (first && next.workspaces.length === 0) void openFolder(home);
+  },
+  onOutput: (pane, data, replay) => panes.output(pane, data, replay),
+  async onDisconnected() {
+    connected = false;
+    document.documentElement.toggleAttribute("data-disconnected", true);
+    // If it still answers, only the connection broke, and a new page puts that right. Not again
+    // and again, though.
+    const recently = Date.now() - Number(sessionStorage.getItem("reconnected")) < 10_000;
+    if (!recently && (await backend.running().catch(() => false))) {
+      sessionStorage.setItem("reconnected", String(Date.now()));
+      location.reload();
+      return;
+    }
+    notice("The background process has stopped, and the terminals with it.", { label: "Start again", run: () => location.reload() });
+  },
+} satisfies Handlers);
+if (failure === null) failure = await backend.request({ type: "subscribe" }).then(() => null, (error) => error);
+if (failure !== null) {
+  notice(failure instanceof Error ? failure.message : String(failure), { label: "Try again", run: () => location.reload() });
+} else {
+  const problem = settings.notice ?? settings.mistake ?? problems[0];
+  if (problem) notice(problem);
 }
-const problem = settings.notice ?? problems[0];
-if (problem) notice(problem);

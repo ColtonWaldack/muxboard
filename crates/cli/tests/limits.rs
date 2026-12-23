@@ -238,3 +238,26 @@ fn when_the_daemon_is_killed_its_shells_go_and_programs_with_their_own_window_st
     let alive = format!("(Get-Process -Id {editor} -ErrorAction Ignore).Name; Stop-Process -Id {editor} -ErrorAction Ignore");
     assert_eq!(common::pwsh(&alive).to_lowercase(), "ping", "the program with its own window should still run");
 }
+
+/// The app starts the daemon in a process group of its own. Windows switches Ctrl+C off for such
+/// a process and for everything it starts, unless that is undone.
+#[cfg(windows)]
+#[test]
+fn ctrl_c_interrupts_although_the_daemon_has_its_own_process_group() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let daemon = TestDaemon::start_with(|_, command| {
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    });
+    let mut client = daemon.client();
+    let pane = attached_shell(&mut client, &daemon.dir);
+    for (command, started) in [("Start-Sleep 60", "Start-Sleep"), ("ping.exe -n 60 127.0.0.1", "ping.exe")] {
+        ok(&mut client, Request::Subscribe);
+        type_into(&mut client, pane, &format!("{command}\r"));
+        model_where(&mut client, |m| m.panes[&pane].running.as_deref().is_some_and(|name| name.starts_with(started)));
+        std::thread::sleep(Duration::from_millis(500));
+        type_into(&mut client, pane, "\x03");
+        model_where(&mut client, |m| m.panes[&pane].running.is_none());
+    }
+}

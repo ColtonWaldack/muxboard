@@ -2,10 +2,13 @@
 
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { type ITheme, Terminal } from "@xterm/xterm";
+import { type ILink, type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { backend } from "./backend.ts";
+import { notice } from "./dialogs.ts";
 import { h } from "./dom.ts";
+import { Find } from "./find.ts";
+import { findLinks, type Link } from "./links.ts";
 import type { Id } from "./model.ts";
 
 const DARK: ITheme = {
@@ -30,6 +33,28 @@ const prefersLight = matchMedia("(prefers-color-scheme: light)");
 const open = new Set<TermView>();
 prefersLight.addEventListener("change", () => open.forEach((view) => view.retheme()));
 
+export type Look = { fontFamily: string; fontSize: number; scrollback: number };
+
+const MONO = '"SF Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace';
+let look: Look = { fontFamily: "", fontSize: 13, scrollback: 10_000 };
+let mac = false;
+
+/** Call before the first terminal is made. */
+export function setUp(platform: string, wanted: Look): void {
+  mac = platform === "macos";
+  look = wanted;
+}
+
+/** Changes the size of the text in every terminal. */
+export function setFontSize(size: number): void {
+  look = { ...look, fontSize: size };
+  open.forEach((view) => view.resizeText());
+}
+
+/** Output is reported as dealt with in portions of this size. The daemon allows 1 MB to be open. */
+const ACK_BYTES = 128 * 1024;
+/** A logical line longer than this many rows is not searched for links. */
+const LINK_ROWS = 30;
 /** How long the size has to hold still before the program in the pane is told about it. */
 const RESIZE_SETTLE_MS = 40;
 const NUDGE_PAUSE_MS = 150;
@@ -40,6 +65,8 @@ export class TermView {
   readonly host = h("div", { class: "host" });
   /** Set once the process has ended. Enter then restarts it instead of being typed. */
   exited = false;
+  /** Set while an agent runs in it, which takes Shift+Enter as a new line. */
+  agent = false;
 
   readonly #pane: Id;
   readonly #onFocus: () => void;
@@ -51,26 +78,41 @@ export class TermView {
   #resizeTimer = 0;
   // While a replay is being written, the terminal answers the queries in the old output
   // again. Those answers must not reach the program.
-  #replaying = false;
+  #replaying = 0;
+  #unacknowledged = 0;
+  #find: Find | null = null;
 
   constructor(pane: Id, onFocus: () => void) {
     this.#pane = pane;
     this.#onFocus = onFocus;
     this.#term = new Terminal({
-      fontFamily: '"SF Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace',
-      fontSize: 13,
+      fontFamily: look.fontFamily ? `${look.fontFamily}, ${MONO}` : MONO,
+      fontSize: look.fontSize,
       lineHeight: 1.2,
-      scrollback: 10_000,
+      scrollback: look.scrollback,
+      allowProposedApi: true, // The search addon marks its matches with it.
+      linkHandler: {
+        allowNonHttpProtocols: true,
+        activate: (event, address) => this.#follow(event, { address }),
+        hover: () => this.#hint(true),
+        leave: () => this.#hint(false),
+      },
       minimumContrastRatio: 4.5,
       theme: prefersLight.matches ? LIGHT : DARK,
     });
     this.#term.loadAddon(this.#fit);
     this.#term.onData((data) => {
-      if (this.#replaying) return;
+      if (this.#replaying > 0) return;
       if (!this.exited) backend.write(pane, data);
       else if (data === "\r") void backend.request({ type: "restart_pane", pane }).catch(() => {});
     });
     this.#term.onResize(() => this.#sendSize());
+    this.#term.attachCustomKeyEventHandler((event) => this.#key(event));
+    this.#term.registerLinkProvider({ provideLinks: (row, done) => void this.#links(row).then(done, () => done(undefined)) });
+    this.host.addEventListener("contextmenu", () => {
+      // As in the Windows console. A program that follows the mouse gets the click instead.
+      if (!mac && this.#term.modes.mouseTrackingMode === "none" && !this.copy()) this.pasteClipboard();
+    });
     this.#observer = new ResizeObserver(() => {
       clearTimeout(this.#resizeTimer);
       this.#resizeTimer = window.setTimeout(() => this.#refit(), RESIZE_SETTLE_MS);
@@ -107,12 +149,14 @@ export class TermView {
 
   write(data: Uint8Array, replay: boolean): void {
     if (!replay) {
-      this.#term.write(data);
+      this.#term.write(data, () => this.#acknowledge(data.length));
       return;
     }
-    this.#replaying = true;
+    this.#replaying++;
+    // A replay is everything there is. It comes a second time after the window fell behind.
+    this.#term.write("\x1bc");
     this.#term.write(data, () => {
-      this.#replaying = false;
+      this.#replaying--;
       const fullScreen = this.#term.buffer.active.type === "alternate";
       if (fullScreen || data.length > REPLAY_MAYBE_CUT) this.#nudge();
     });
@@ -120,6 +164,41 @@ export class TermView {
 
   focus(): void {
     this.#term.focus();
+  }
+
+  get hasSelection(): boolean {
+    return this.#term.hasSelection();
+  }
+
+  /** Copies the selection and ends it. Returns whether there was one. */
+  copy(): boolean {
+    const text = this.#term.getSelection();
+    if (!text) return false;
+    navigator.clipboard.writeText(text).catch(() => notice("The text could not be copied."));
+    this.#term.clearSelection();
+    return true;
+  }
+
+  /** Enters text as pasted, which programs can tell from typed text. */
+  paste(text: string): void {
+    this.#term.paste(text);
+  }
+
+  pasteClipboard(): void {
+    navigator.clipboard.readText().then((text) => this.paste(text), () => notice("The clipboard could not be read."));
+  }
+
+  find(): void {
+    if (!this.#find) {
+      this.#find = new Find(this.#term);
+      this.host.after(this.#find.el);
+    }
+    this.#find.open();
+  }
+
+  resizeText(): void {
+    this.#term.options.fontSize = look.fontSize;
+    this.#refit();
   }
 
   retheme(): void {
@@ -145,6 +224,11 @@ export class TermView {
     return this.#lines(this.#term.buffer.active.baseY);
   }
 
+  get look(): { fontSize: number; scrollback: number } {
+    const { fontSize, scrollback } = this.#term.options;
+    return { fontSize: fontSize!, scrollback: scrollback! };
+  }
+
   get size(): { cols: number; rows: number } {
     return { cols: this.#term.cols, rows: this.#term.rows };
   }
@@ -156,6 +240,93 @@ export class TermView {
 
   get renderer(): "webgl" | "dom" {
     return this.#webgl ? "webgl" : "dom";
+  }
+
+  #acknowledge(bytes: number): void {
+    this.#unacknowledged += bytes;
+    if (this.#unacknowledged < ACK_BYTES) return;
+    backend.tell({ type: "ack", pane: this.#pane, bytes: this.#unacknowledged });
+    this.#unacknowledged = 0;
+  }
+
+  /** Whether the terminal should handle a key itself. */
+  #key(event: KeyboardEvent): boolean {
+    if (event.type !== "keydown" || event.altKey || event.metaKey) return true;
+    if (event.key === "Enter" && event.shiftKey && !event.ctrlKey && this.agent) {
+      event.preventDefault();
+      backend.write(this.#pane, "\x1b\r"); // Alt+Enter, which agents take as a new line.
+      return false;
+    }
+    if (mac || !event.ctrlKey) return true;
+    if (event.key === "c" && this.copy()) {
+      event.preventDefault();
+      return false;
+    }
+    return event.key.toLowerCase() !== "v"; // Left to the browser, which pastes.
+  }
+
+  // ---------- links ----------
+
+  /** The line that a row belongs to, joined where it was wrapped, with the cell of every character. */
+  #wholeLine(row: number): { text: string; cells: { x: number; y: number }[] } {
+    const buffer = this.#term.buffer.active;
+    let first = row;
+    while (first > 0 && row - first < LINK_ROWS && buffer.getLine(first)?.isWrapped) first--;
+    let text = "";
+    const cells = [];
+    for (let y = first; y < first + LINK_ROWS; y++) {
+      const line = buffer.getLine(y);
+      if (!line || (y > first && !line.isWrapped)) break;
+      for (let x = 0; x < line.length; x++) {
+        const cell = line.getCell(x);
+        if (!cell || cell.getWidth() === 0) continue; // The second half of a wide character.
+        const chars = cell.getChars() || " ";
+        text += chars;
+        for (let i = 0; i < chars.length; i++) cells.push({ x: x + 1, y: y + 1 });
+      }
+    }
+    return { text, cells };
+  }
+
+  async #links(row: number): Promise<ILink[] | undefined> {
+    const { text, cells } = this.#wholeLine(row - 1);
+    const candidates = findLinks(text);
+    const names = candidates.flatMap((link) => ("path" in link ? [link.path] : []));
+    const found = names.length === 0 ? [] : await this.#findPaths(names);
+    const taken: Link[] = [];
+    let next = 0;
+    return candidates.flatMap((link) => {
+      const file = "path" in link ? found[next++] : null;
+      if ("path" in link && !file) return [];
+      if (taken.some((other) => link.start < other.end && link.end > other.start)) return [];
+      taken.push(link);
+      const target = "url" in link ? { address: link.url } : { path: file!.path, line: link.line };
+      return [{
+        range: { start: cells[link.start], end: cells[link.end - 1] },
+        text: text.slice(link.start, link.end),
+        activate: (event: MouseEvent) => this.#follow(event, target),
+        hover: () => this.#hint(true),
+        leave: () => this.#hint(false),
+      }];
+    });
+  }
+
+  #findPaths = (names: string[]) => backend.request<({ path: string } | null)[]>({ type: "find_paths", pane: this.#pane, names });
+
+  /** Opens a link, if it was clicked with the key that says so. A plain click only focuses. */
+  #follow(event: MouseEvent, target: { address: string } | { path: string; line: number | null }): void {
+    if (!(mac ? event.metaKey : event.ctrlKey)) return;
+    const open = async () => {
+      if ("path" in target) return backend.openPath(target.path, target.line);
+      if (/^https?:/.test(target.address)) return backend.openUrl(target.address);
+      const [file] = target.address.startsWith("file://") ? await this.#findPaths([target.address]) : [];
+      if (file) await backend.openPath(file.path, null);
+    };
+    open().catch((error) => notice(error instanceof Error ? error.message : String(error)));
+  }
+
+  #hint(on: boolean): void {
+    this.host.title = on ? `${mac ? "⌘" : "Ctrl+"}click to open` : "";
   }
 
   #refit(): void {
