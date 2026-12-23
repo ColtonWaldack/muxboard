@@ -43,7 +43,7 @@ Type a few letters of a branch, press Tab to take it and Enter to go there. If i
 - **Split panes** with a draggable divider, full keyboard control, and a command palette for the rest.
 - **Desktop notifications** when an agent needs you and you are looking elsewhere.
 - **Project commands** in a `.muxboard.json`, which run only after you have approved the file.
-- **Scriptable.** `muxboard notify`, `split`, `send`, `tab` and `status` work from any script or hook.
+- **Scriptable.** `muxboard notify`, `split`, `tab` and `status` work from any script or hook. None of them can type into a terminal.
 - **Clickable paths.** Ctrl+click (⌘click) opens `src/main.rs:42` in your editor at that line.
 - **At home on both systems.** PowerShell, bash, zsh and WSL, light and dark, native window controls.
 - **Small.** The Windows installer is 3 MB. Twelve idle terminals use under 1% of one processor core ([measurements](docs/performance.md)).
@@ -86,6 +86,7 @@ A terminal shows text from everywhere: logs, web pages, other people's repos, wh
 | puts something nasty in your clipboard | control characters are removed, so a paste cannot break out and run. If pasted lines would run by themselves, you see them first and are asked |
 | hands you a repo with a `.muxboard.json` | nothing in it runs until you have seen every command and approved it, and any change asks again |
 | makes a link that lies | the real address shows before you open it. Files open in an editor and are never run |
+| gets another app on your computer to try | it cannot type into your terminals or read them through muxboard. Only muxboard's own window can |
 | has another account on your computer | the background process does not answer them, and the window checks that they have not taken its place |
 
 It never adds flags to your agents, never changes their permission mode, and puts nothing in front of them on your `PATH`.
@@ -201,13 +202,12 @@ Commands act on the terminal they run in, or on another with `--pane`.
 |---|---|
 | `muxboard notify "Deploy finished"` | Marks the pane as needing you |
 | `muxboard status set tests "2 failing"` | Shows a short text on the tab's row. `status clear tests` removes it |
-| `muxboard split right -- npm run dev` | Splits the pane and runs a command in the new one |
+| `muxboard split right` | Splits the pane. `split down` does so the other way |
 | `muxboard tab new --name Logs` | Opens a tab. `tab rename` names one |
-| `muxboard send --enter "npm test"` | Types into a pane |
 | `muxboard list --json` | Lists every pane with its state and folder |
 | `muxboard stop` | Ends the background process and every terminal |
 
-Any other tool can call for you with the notification sequences OSC 9, 99 and 777.
+No command types into a terminal or chooses what runs in one, so that no other app can. Any other tool can call for you with the notification sequences OSC 9, 99 and 777.
 
 </details>
 

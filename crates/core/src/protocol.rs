@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 
 const KIND_CONTROL: u8 = 1;
@@ -93,6 +93,8 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
     }
 }
 
+/// What a client can ask for. The daemon refuses most of it to any program but the window: see
+/// `access` in the daemon.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
@@ -163,8 +165,6 @@ pub enum Request {
     /// Shows a short text on the row of the pane's tab, under a key of the caller's choice.
     StatusSet { pane: Id, key: String, text: String },
     StatusClear { pane: Id, key: String },
-    /// Types text into a pane.
-    Send { pane: Id, text: String },
     /// Replies with the whole model.
     List,
     /// Replies with a repo's branches, the most recently used first, and the current one.

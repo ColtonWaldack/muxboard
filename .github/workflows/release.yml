@@ -53,6 +53,8 @@ jobs:
           node scripts/gate.mjs 1
           node scripts/gate-repos.mjs 2
           node scripts/gate-terminal.mjs 3
+      - name: Only the window can type into a release build
+        run: cargo test --release -p muxboard --test window
       - if: runner.os == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: npm run bundle -- ${{ matrix.bundle }}

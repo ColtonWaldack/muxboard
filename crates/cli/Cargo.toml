@@ -12,6 +12,9 @@ portable-pty = "0.9"
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

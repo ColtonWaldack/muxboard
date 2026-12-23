@@ -6,7 +6,7 @@ import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import type { Plugin, WebSocketClient } from "vite";
 
-const PROTOCOL_VERSION = 5;
+const PROTOCOL_VERSION = 6;
 const CONTROL = 1;
 const OUTPUT = 2;
 const INPUT = 3;
@@ -40,7 +40,8 @@ export function daemonBridge(dir: string): Plugin {
         sockets.set(client, socket);
         client.socket.on("close", () => socket.destroy());
         socket.on("connect", () => {
-          const hello = { id: 0, type: "hello", version: PROTOCOL_VERSION, client: "browser" };
+          // Only a debug build takes a client with this name for the window.
+          const hello = { id: 0, type: "hello", version: PROTOCOL_VERSION, client: "dev" };
           socket.write(frame(CONTROL, Buffer.from(JSON.stringify(hello))));
           client.send("mb:opened");
         });

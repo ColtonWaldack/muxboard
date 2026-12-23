@@ -173,6 +173,7 @@ export const backend: Backend = {
   environment: async () => ({ home: HOME, platform: mode.get("platform") ?? "windows" }),
   async connect(h) {
     if (mode.has("old")) throw new Error("protocol version mismatch: the daemon speaks 3, the client 4");
+    if (mode.has("copy")) throw new Error("the background process belongs to another copy of muxboard");
     handlers = h;
   },
   async request<T>(request: { type: string } & Record<string, unknown>) {

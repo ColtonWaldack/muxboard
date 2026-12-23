@@ -32,17 +32,18 @@ try {
   await backend.connect(handlers);
   settings = await backend.request<Settings>({ type: "settings" });
 } catch (error) {
-  if (/version mismatch/.test(String(error))) await replaceOldDaemon();
+  if (/version mismatch/.test(String(error))) await replaceDaemon("muxboard has been updated", "is from another version");
+  if (/another copy/.test(String(error))) await replaceDaemon("Another copy of muxboard is running", "belongs to that copy");
   failure = error;
 }
 const { config } = settings;
 backend.setZoom(config.ui_zoom);
 
-/** Offers to end a background process of another version. Ends in a new page or no window. */
-async function replaceOldDaemon(): Promise<never> {
+/** Offers to end a background process that refuses this window. Ends in a new page or no window. */
+async function replaceDaemon(title: string, why: string): Promise<never> {
   const answer = await ask(
-    "muxboard has been updated",
-    "The background process is from another version and does not work with this window. Restarting it ends the terminals that are running. Your folders, tabs and panes come back.",
+    title,
+    `The background process ${why} and does not work with this window. Restarting it ends the terminals that are running. Your folders, tabs and panes come back.`,
     [{ value: "quit", label: "Quit" }, { value: "restart", label: "Restart it" }],
   );
   if (answer !== "restart") backend.closeWindow();

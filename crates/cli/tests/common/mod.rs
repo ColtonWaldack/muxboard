@@ -9,6 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+const MUXBOARD: &str = env!("CARGO_BIN_EXE_muxboard");
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 pub struct TestDaemon {
@@ -17,11 +18,11 @@ pub struct TestDaemon {
 }
 
 pub fn spawn_daemon(dir: &Path) -> Child {
-    spawn_daemon_with(dir, |_, _| {})
+    spawn_daemon_with(Path::new(MUXBOARD), dir, |_, _| {})
 }
 
-fn spawn_daemon_with(dir: &Path, prepare: impl FnOnce(&Path, &mut Command)) -> Child {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_muxboard"));
+fn spawn_daemon_with(muxboard: &Path, dir: &Path, prepare: impl FnOnce(&Path, &mut Command)) -> Child {
+    let mut command = Command::new(muxboard);
     // Never let a test run put a console window on screen.
     #[cfg(windows)]
     {
@@ -59,11 +60,20 @@ impl TestDaemon {
 
     /// Starts a daemon after `prepare` has set up its new data folder and its environment.
     pub fn start_with(prepare: impl FnOnce(&Path, &mut Command)) -> TestDaemon {
+        TestDaemon::start_program(Path::new(MUXBOARD), prepare)
+    }
+
+    /// Starts the daemon of another copy of muxboard.
+    pub fn start_from(muxboard: &Path) -> TestDaemon {
+        TestDaemon::start_program(muxboard, |_, _| {})
+    }
+
+    fn start_program(muxboard: &Path, prepare: impl FnOnce(&Path, &mut Command)) -> TestDaemon {
         let unique = format!("mb-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst));
         let dir = std::env::temp_dir().join(unique);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create the test data folder");
-        let child = spawn_daemon_with(&dir, prepare);
+        let child = spawn_daemon_with(muxboard, &dir, prepare);
         TestDaemon::wait_for(dir, child)
     }
 
@@ -83,8 +93,9 @@ impl TestDaemon {
         daemon
     }
 
+    /// A client with the rights of the window, which a debug build gives to this name.
     pub fn client(&self) -> Client {
-        Client::connect(&self.dir, "test").expect("connect and say hello")
+        Client::connect(&self.dir, "dev").expect("connect and say hello")
     }
 
     /// Waits for the daemon to exit by itself. None if it is still running after `timeout`.

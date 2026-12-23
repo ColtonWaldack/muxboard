@@ -29,28 +29,16 @@ enum Command {
     /// Show or remove a short text on a tab's row
     #[command(subcommand)]
     Status(Status),
-    /// Split a pane, and print the new pane's number
+    /// Split a pane, and print the new pane's number. It runs what the split pane runs
     Split {
         #[arg(value_enum)]
         direction: Direction,
         #[arg(long)]
         pane: Option<Id>,
-        /// What to run in it, after --. The default is what the split pane runs
-        #[arg(last = true)]
-        command: Vec<String>,
     },
     /// Work with tabs
     #[command(subcommand)]
     Tab(Tab),
-    /// Type text into a pane
-    Send {
-        #[arg(long)]
-        pane: Option<Id>,
-        /// Press Enter after it
-        #[arg(long)]
-        enter: bool,
-        text: String,
-    },
     /// List every pane with its number and state
     List {
         #[arg(long)]
@@ -82,15 +70,12 @@ enum Status {
 
 #[derive(Subcommand)]
 enum Tab {
-    /// Open a tab, and print its pane's number
+    /// Open a tab with your shell, and print its pane's number
     New {
         #[arg(long)]
         workspace: Option<Id>,
         #[arg(long)]
         name: Option<String>,
-        /// What to run in it, after --. The default is your shell
-        #[arg(last = true)]
-        command: Vec<String>,
     },
     /// Name a pane's tab. Without a name it goes by its agent's session again
     Rename {
@@ -153,16 +138,15 @@ fn run(command: Command) -> Result<(), String> {
         }
         Command::Status(Status::Set { pane, key, text }) => commands::set_status(pane, key, text),
         Command::Status(Status::Clear { pane, key }) => commands::clear_status(pane, key),
-        Command::Split { direction, pane, command } => {
+        Command::Split { direction, pane } => {
             let dir = match direction {
                 Direction::Right => Dir::Right,
                 Direction::Down => Dir::Down,
             };
-            commands::split(pane, dir, command)
+            commands::split(pane, dir)
         }
-        Command::Tab(Tab::New { workspace, name, command }) => commands::new_tab(workspace, name, command),
+        Command::Tab(Tab::New { workspace, name }) => commands::new_tab(workspace, name),
         Command::Tab(Tab::Rename { pane, name }) => commands::rename_tab(pane, name.join(" ")),
-        Command::Send { pane, enter, text } => commands::send(pane, text, enter),
         Command::List { json } => commands::list(json),
         Command::Hooks(Hooks::Install { agent, dry_run }) => hooks::install(agent, dry_run),
         Command::Hooks(Hooks::Uninstall { agent }) => hooks::uninstall(agent),

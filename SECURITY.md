@@ -8,7 +8,9 @@ Please report it privately, through **Security → Report a vulnerability** on G
 
 **Hostile:** everything a program prints, everything in a repo you open, whatever is in the clipboard, the names of files, and other accounts on the same computer.
 
-**Trusted:** you, and every program that already runs under your account. Such a program can use the `muxboard` command and type into your terminals, as it could with tmux. It can also read your files without muxboard.
+**Kept out of your terminals:** other programs that run under your account. They cannot use muxboard to type into a terminal, read one, or run something in one.
+
+**Trusted:** you. Also, a program under your account that is written to attack muxboard cannot be stopped by it: it could replace muxboard's own files, or your shell's startup files.
 
 ## What it does about it
 
@@ -29,6 +31,10 @@ Please report it privately, through **Security → Report a vulnerability** on G
 - If the program in the terminal would run pasted lines by itself, you see them first and are asked.
 - Dropped file names are quoted for the shell in the pane.
 
+**Other programs of yours**
+- Only muxboard's own window may type into terminals, read them, choose what runs in them, approve a project's commands, or close and remove things. The background process looks up which program is connecting, and it has to be the window that was installed beside it. What a program says about itself does not count.
+- The `muxboard` command can mark a pane, set a status, rename a tab, list panes with their folders and titles, open a terminal with your shell or with what the pane beside it runs, and end muxboard. There is no command that types, and no setting that adds one.
+
 **Other accounts**
 - The background process can be reached only by your account. On Windows the window also checks whose process it is talking to. On a Mac the data folder is closed to others.
 
@@ -45,7 +51,7 @@ cmux lets an organization lock its browser, cloud and remote access features wit
 | The built-in browser, and which sites it may open | There is none. Web addresses open in the system's browser, where its own policies apply |
 | Cloud machines, remote control, finding other devices, SSH, file transfer | There are none. It opens no network port and connects to nothing |
 | Telemetry, automatic updates, webhooks, computer use, uploading of AI credentials | There are none |
-| The local automation socket (`SocketControlMode`) | **Not covered.** Any program of the same user can use the `muxboard` command and type into its terminals, and no policy narrows that |
+| The local automation socket (`SocketControlMode`) | There is one, and it is always limited: no other program can type into terminals or read them through it. No policy turns off the rest, such as `muxboard notify` and `muxboard list` |
 
 So a Mac keeps those locks when someone uses muxboard instead of cmux. What people run inside a terminal, such as `ssh`, is up to them in both. To allow or block muxboard itself, its bundle ID is `dev.muxboard.desktop`.
 
@@ -55,6 +61,7 @@ This is checked, not just promised: a release cannot be built with a networking 
 
 - **Approving a command approves what it calls.** After you approve `npm ci`, it runs whatever the `package.json` of that branch says.
 - **Git's own hooks still run** when a worktree is made, as they do on the command line. A clone does not bring hooks along, but an archive with a `.git` folder in it can.
+- **Other ways to press keys are up to the system.** On a Mac a program needs your permission under Accessibility to press keys in another app. Windows has no such permission, for any terminal.
 - **It is not a sandbox.** An agent can do what you can do. muxboard shows you its questions and does not answer them.
 - **Output can still lie.** It can look like a prompt, or like an agent's question.
 - **Links inside a folder are followed.** On Windows, making one takes special rights.
