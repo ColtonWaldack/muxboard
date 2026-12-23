@@ -1,0 +1,1 @@
+//! Shared logic for the muxboard daemon, CLI and app.
