@@ -17,7 +17,15 @@ pub struct TestDaemon {
 }
 
 pub fn spawn_daemon(dir: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_muxboard"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_muxboard"));
+    // Never let a test run put a console window on screen.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
         .arg("daemon")
         .env("MUXBOARD_DATA_DIR", dir)
         .stdin(Stdio::null())
@@ -70,6 +78,17 @@ impl TestDaemon {
         wait_exit(&mut self.child, timeout)
     }
 
+    /// The processes the daemon started that are still alive, as "name pid". Works after it exits.
+    #[cfg(windows)]
+    pub fn children(&self) -> Vec<String> {
+        let script = format!(
+            "Get-CimInstance Win32_Process -Filter 'ParentProcessId={}' | ForEach-Object {{ $_.Name + ' ' + $_.ProcessId }}",
+            self.child.id()
+        );
+        let output = Command::new("pwsh.exe").args(["-NoProfile", "-Command", &script]).output().expect("list processes");
+        String::from_utf8_lossy(&output.stdout).lines().map(String::from).collect()
+    }
+
     /// Stops the daemon but keeps its data folder. Returns the folder.
     pub fn stop_keeping_data(mut self) -> PathBuf {
         let _ = self.child.kill();
@@ -80,10 +99,17 @@ impl TestDaemon {
 
 impl Drop for TestDaemon {
     fn drop(&mut self) {
+        // Ask first. On Windows a daemon that is killed leaves its console hosts running.
+        if let Ok(mut client) = Client::connect(&self.dir, "test cleanup") {
+            let _ = client.request(Request::StopAll);
+            wait_exit(&mut self.child, Duration::from_secs(3));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if !self.dir.as_os_str().is_empty() {
-            let _ = std::fs::remove_dir_all(&self.dir);
+        // The shells end just after the daemon does. Until then Windows keeps their folder.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.dir.exists() && std::fs::remove_dir_all(&self.dir).is_err() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 }

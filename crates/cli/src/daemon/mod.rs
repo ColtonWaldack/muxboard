@@ -9,7 +9,7 @@ use muxboard_core::ipc::{self, Client};
 use muxboard_core::model::{Id, Model};
 use muxboard_core::paths;
 use muxboard_core::protocol::{Envelope, Frame, Request, ServerMsg, PROTOCOL_VERSION};
-use ptys::{Pty, Ring, REPLAY_BYTES};
+use ptys::{Pty, Ring, CURSOR_REPORT, REPLAY_BYTES};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -22,6 +22,8 @@ const STARTUP_GRACE: Duration = Duration::from_secs(30);
 /// Model snapshots go out at most this often.
 const PUSH_INTERVAL: Duration = Duration::from_millis(16);
 const IDLE_TICK: Duration = Duration::from_millis(250);
+/// How long the daemon may take to close its terminals' consoles before it exits anyway.
+const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 /// The state file is written once the model has been quiet for this long.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
@@ -98,6 +100,7 @@ pub fn run() -> io::Result<()> {
         daemon.changed();
     }
     daemon.run(rx);
+    ptys::wait_until_closed(CLOSE_LIMIT);
     Ok(())
 }
 
@@ -306,7 +309,12 @@ impl Daemon {
                 }
                 Ok(None)
             }
-            Request::Focus { .. } => Ok(None),
+            Request::Focus { pane, .. } => {
+                if pane.is_some_and(|pane| self.model.focus(pane)) {
+                    self.touch();
+                }
+                Ok(None)
+            }
         }
     }
 
@@ -375,7 +383,7 @@ impl Daemon {
             // ConPTY asks for the cursor position when a pane starts and waits for the answer.
             // With no app attached there is no terminal to give it, so answer here.
             if let Some(pty) = rt.pty.as_ref().filter(|_| contains(&data, b"\x1b[6n")) {
-                pty.write(b"\x1b[1;1R".to_vec());
+                pty.write(CURSOR_REPORT.to_vec());
             }
             return;
         }
@@ -424,7 +432,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mb-daemon-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mb-daemon-{name}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

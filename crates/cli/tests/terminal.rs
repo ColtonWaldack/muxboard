@@ -125,6 +125,17 @@ fn subscribers_get_the_model_now_and_again_after_each_change() {
 }
 
 #[test]
+fn focusing_a_pane_is_remembered_in_the_model() {
+    let daemon = TestDaemon::start();
+    let mut client = daemon.client();
+    let pane = open_shell(&mut client, &daemon.dir);
+    ok(&mut client, Request::Split { pane, dir: Dir::Right, command: None });
+    ok(&mut client, Request::Focus { pane: Some(pane), window_focused: true });
+    ok(&mut client, Request::Subscribe);
+    assert_eq!(next_model(&mut client).workspaces[0].tabs[0].focused_pane, pane);
+}
+
+#[test]
 fn a_split_pane_gets_its_own_running_shell() {
     let daemon = TestDaemon::start();
     let mut client = daemon.client();
@@ -214,4 +225,21 @@ fn stop_all_ends_the_daemon_even_with_panes_running() {
     open_shell(&mut client, &daemon.dir);
     let _ = client.request(Request::StopAll);
     assert!(daemon.wait_exit(Duration::from_secs(10)).is_some(), "the daemon should have exited");
+}
+
+/// Each pane has a hidden console host. One left behind is about 7 MB that nobody ever frees.
+#[cfg(windows)]
+#[test]
+fn stop_all_leaves_no_process_behind_even_while_shells_are_starting() {
+    let mut daemon = TestDaemon::start();
+    let mut client = daemon.client();
+    let pane = open_shell(&mut client, &daemon.dir);
+    for _ in 0..7 {
+        ok(&mut client, Request::Split { pane, dir: Dir::Right, command: None });
+    }
+    let _ = client.request(Request::StopAll);
+    assert!(daemon.wait_exit(Duration::from_secs(15)).is_some(), "the daemon should have exited");
+    std::thread::sleep(Duration::from_millis(500));
+    let left = daemon.children();
+    assert!(left.is_empty(), "still running: {left:?}");
 }

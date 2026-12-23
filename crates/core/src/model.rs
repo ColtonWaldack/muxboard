@@ -13,14 +13,6 @@ pub enum Dir {
     Down,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Side {
-    Left,
-    Right,
-    Up,
-    Down,
-}
-
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Node {
@@ -40,6 +32,7 @@ pub enum NeedKind {
 pub enum PaneState {
     #[default]
     Idle,
+    /// `since` is Unix time in milliseconds, here and below.
     Working { since: u64 },
     Needs { kind: NeedKind, text: String, since: u64 },
 }
@@ -70,6 +63,9 @@ pub struct Workspace {
     pub id: Id,
     pub repo: Id,
     pub folder: String,
+    /// The branch checked out in `folder`. None when it is not a git repo or not known yet.
+    #[serde(default)]
+    pub branch: Option<String>,
     pub is_worktree: bool,
     pub tabs: Vec<Tab>,
     pub active_tab: Id,
@@ -170,21 +166,6 @@ impl Node {
             _ => None,
         }
     }
-
-    /// Each pane's rectangle as [x, y, width, height] inside the given box.
-    fn rects(&self, x: f32, y: f32, w: f32, h: f32, out: &mut Vec<(Id, [f32; 4])>) {
-        match self {
-            Node::Leaf { pane } => out.push((*pane, [x, y, w, h])),
-            Node::Split { dir: Dir::Right, ratio, a, b } => {
-                a.rects(x, y, w * ratio, h, out);
-                b.rects(x + w * ratio, y, w * (1.0 - ratio), h, out);
-            }
-            Node::Split { dir: Dir::Down, ratio, a, b } => {
-                a.rects(x, y, w, h * ratio, out);
-                b.rects(x, y + h * ratio, w, h * (1.0 - ratio), out);
-            }
-        }
-    }
 }
 
 fn base_name(path: &str) -> String {
@@ -250,6 +231,7 @@ impl Model {
             id,
             repo,
             folder: folder.to_string(),
+            branch: None,
             is_worktree,
             active_tab: tab.id,
             tabs: vec![tab],
@@ -361,40 +343,24 @@ impl Model {
         true
     }
 
+    /// Makes `pane` its tab's focused pane and that tab its workspace's active one.
+    /// Returns whether anything changed.
+    pub fn focus(&mut self, pane: Id) -> bool {
+        let Some((workspace, tab)) = self.locate(pane) else { return false };
+        let Some(w) = self.workspaces.iter_mut().find(|w| w.id == workspace) else { return false };
+        let Some(t) = w.tabs.iter_mut().find(|t| t.id == tab) else { return false };
+        let changed = w.active_tab != tab || t.focused_pane != pane;
+        w.active_tab = tab;
+        t.focused_pane = pane;
+        changed
+    }
+
     /// The (workspace, tab) holding `pane`.
     pub fn locate(&self, pane: Id) -> Option<(Id, Id)> {
         self.workspaces.iter().find_map(|w| {
             let tab = w.tabs.iter().find(|t| t.layout.panes().contains(&pane))?;
             Some((w.id, tab.id))
         })
-    }
-
-    /// The pane next to `pane` on the given side, within its tab.
-    pub fn neighbour(&self, pane: Id, side: Side) -> Option<Id> {
-        const EPS: f32 = 1e-4;
-        let (_, tab) = self.locate(pane)?;
-        let tab = self.workspaces.iter().flat_map(|w| &w.tabs).find(|t| t.id == tab)?;
-        let mut rects = Vec::new();
-        tab.layout.rects(0.0, 0.0, 1.0, 1.0, &mut rects);
-        let [x, y, w, h] = rects.iter().find(|(id, _)| *id == pane)?.1;
-        rects
-            .iter()
-            .filter(|(id, _)| *id != pane)
-            .filter_map(|&(id, [ox, oy, ow, oh])| {
-                let rows_overlap = oy < y + h - EPS && oy + oh > y + EPS;
-                let cols_overlap = ox < x + w - EPS && ox + ow > x + EPS;
-                // gap: distance in the direction of travel. across: position on the other axis,
-                // used to prefer the top-most or left-most of several touching panes.
-                let (gap, overlaps, across) = match side {
-                    Side::Right => (ox - (x + w), rows_overlap, oy),
-                    Side::Left => (x - (ox + ow), rows_overlap, oy),
-                    Side::Down => (oy - (y + h), cols_overlap, ox),
-                    Side::Up => (y - (oy + oh), cols_overlap, ox),
-                };
-                (overlaps && gap > -EPS).then_some((id, gap, across))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
-            .map(|(id, _, _)| id)
     }
 }
 
@@ -586,22 +552,6 @@ mod tests {
     }
 
     #[test]
-    fn neighbour_finds_panes_by_direction() {
-        // left | right-top
-        //      | right-bottom
-        let (mut m, _, left) = one_pane();
-        let top = m.split(left, Dir::Right, None).unwrap();
-        let bottom = m.split(top, Dir::Down, None).unwrap();
-        assert_eq!(m.neighbour(left, Side::Right), Some(top));
-        assert_eq!(m.neighbour(top, Side::Left), Some(left));
-        assert_eq!(m.neighbour(bottom, Side::Left), Some(left));
-        assert_eq!(m.neighbour(top, Side::Down), Some(bottom));
-        assert_eq!(m.neighbour(bottom, Side::Up), Some(top));
-        assert_eq!(m.neighbour(left, Side::Left), None);
-        assert_eq!(m.neighbour(left, Side::Up), None);
-    }
-
-    #[test]
     fn move_workspace_reorders_the_sidebar() {
         let mut m = Model::default();
         let a = m.open_folder("/a", vec![]);
@@ -613,6 +563,28 @@ mod tests {
         assert!(m.move_workspace(c, 99), "an index past the end means last");
         let order: Vec<Id> = m.workspaces.iter().map(|w| w.id).collect();
         assert_eq!(order, vec![a, b, c]);
+    }
+
+    #[test]
+    fn focus_makes_the_pane_and_its_tab_active() {
+        let (mut m, ws, first) = one_pane();
+        let right = m.split(first, Dir::Right, None).unwrap();
+        m.new_tab(ws, None, vec![]).unwrap();
+        assert!(m.focus(first));
+        let w = &m.workspaces[0];
+        assert_eq!(w.active_tab, w.tabs[0].id);
+        assert_eq!(w.tabs[0].focused_pane, first);
+        assert!(!m.focus(first), "nothing changes the second time");
+        assert!(m.focus(right));
+        assert!(!m.focus(999), "an unknown pane changes nothing");
+    }
+
+    #[test]
+    fn a_state_file_from_before_branches_still_loads() {
+        let (m, _, _) = one_pane();
+        let mut json = serde_json::to_value(&m).unwrap();
+        json["workspaces"][0].as_object_mut().unwrap().remove("branch");
+        assert_eq!(serde_json::from_value::<Model>(json).unwrap(), m);
     }
 
     #[test]

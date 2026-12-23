@@ -6,11 +6,16 @@ use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, Pt
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// How much output each pane keeps for replay.
 pub const REPLAY_BYTES: usize = 2 * 1024 * 1024;
+
+/// The answer to the cursor position query (ESC [ 6 n).
+pub const CURSOR_REPORT: &[u8] = b"\x1b[1;1R";
 
 /// How far past a cut to look for the end of the line it landed in.
 const LINE_SCAN: usize = 4096;
@@ -87,10 +92,13 @@ impl Pty {
         let output = events.clone();
         thread::spawn(move || {
             let mut buf = [0u8; 8192];
+            // Reads to the end even once the daemon has stopped listening: Windows can hold up
+            // closing a console until its last output has been taken.
             while let Ok(n) = reader.read(&mut buf) {
-                if n == 0 || output.send(Msg::Output { pane, data: buf[..n].to_vec() }).is_err() {
+                if n == 0 {
                     break;
                 }
+                let _ = output.send(Msg::Output { pane, data: buf[..n].to_vec() });
             }
         });
         thread::spawn(move || {
@@ -124,14 +132,32 @@ impl Pty {
 impl Drop for Pty {
     fn drop(&mut self) {
         let _ = self.killer.kill();
-        // Closing the input ends the writer thread. The console host may be waiting on input,
-        // so this goes first.
+        // A console host that is still starting waits for the cursor position and cannot be
+        // closed until it gets one. Nobody else will answer now, so do it here. Closing the
+        // input then ends the writer thread, after it has written this.
+        self.write(CURSOR_REPORT.to_vec());
         self.input = None;
         // Closing a Windows pseudo-console can block until its host process lets go. That must
         // never happen on the daemon's thread, so it is handed to a thread of its own.
         if let Some(master) = self.master.take() {
-            thread::spawn(move || drop(master));
+            CLOSING.fetch_add(1, Ordering::SeqCst);
+            thread::spawn(move || {
+                drop(master);
+                CLOSING.fetch_sub(1, Ordering::SeqCst);
+            });
         }
+    }
+}
+
+/// Terminals whose console is still being closed.
+static CLOSING: AtomicUsize = AtomicUsize::new(0);
+
+/// Waits for every dropped terminal's console to close, for at most `limit`. Call before the
+/// process exits: on Windows a console that is still closing then would stay behind for good.
+pub fn wait_until_closed(limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while CLOSING.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
