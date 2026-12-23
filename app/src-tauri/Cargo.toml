@@ -1,0 +1,12 @@
+[package]
+name = "muxboard-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = "2.8"
+
+[dependencies]
+muxboard-core = { path = "../../crates/core" }
+tauri = "2.13"

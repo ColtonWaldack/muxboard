@@ -15,3 +15,16 @@ cargo test
 ```
 
 If an older standalone Rust is earlier on `PATH`, put `~/.cargo/bin` first so rustup's cargo is used.
+
+## Run the app
+
+The app starts the `muxboard` binary that sits beside it, so build that first.
+
+```
+cargo build -p muxboard
+cd app
+npm install
+npm run tauri dev
+```
+
+Closing the window leaves the background process and its terminals running. To stop them, end the `muxboard` process.

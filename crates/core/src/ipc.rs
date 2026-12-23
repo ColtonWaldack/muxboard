@@ -2,7 +2,8 @@
 
 use crate::paths;
 use crate::protocol::{read_frame, write_frame, Envelope, Frame, Request, ServerMsg, PROTOCOL_VERSION};
-use interprocess::local_socket::{prelude::*, Listener, ListenerOptions, Name, Stream};
+pub use interprocess::local_socket::Stream;
+use interprocess::local_socket::{prelude::*, Listener, ListenerOptions, Name};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{self, BufReader, Read, Write};
@@ -53,6 +54,11 @@ fn name(data_dir: &Path) -> io::Result<Name<'static>> {
     }
 }
 
+/// Opens a connection to the daemon, with no handshake.
+pub fn connect_stream(data_dir: &Path) -> io::Result<Stream> {
+    Stream::connect(name(data_dir)?)
+}
+
 /// Creates the daemon's socket, reachable only by the current user.
 pub fn listen(data_dir: &Path) -> io::Result<Listener> {
     let options = ListenerOptions::new().name(name(data_dir)?);
@@ -92,8 +98,7 @@ pub struct Client {
 impl Client {
     /// Connects without the hello handshake.
     pub fn connect_raw(data_dir: &Path) -> io::Result<Client> {
-        let stream = Stream::connect(name(data_dir)?)?;
-        let (reader, writer) = Half::pair(stream);
+        let (reader, writer) = Half::pair(connect_stream(data_dir)?);
         let (tx, frames) = mpsc::channel();
         std::thread::spawn(move || {
             let goodbye = Frame::control(&ServerMsg::Bye);
