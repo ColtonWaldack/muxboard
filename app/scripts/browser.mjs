@@ -90,6 +90,19 @@ export async function startBrowser(port, scale = 1) {
     /** Errors and warnings the page has logged. */
     complaints,
     send,
+    /** Processor seconds used so far by each of the browser's processes, as { type, id, cpuTime }. */
+    async cpuTime() {
+      // Only the browser itself can say, which has a connection of its own.
+      const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+      const own = new WebSocket(webSocketDebuggerUrl);
+      await new Promise((resolve, reject) => Object.assign(own, { onopen: resolve, onerror: reject }));
+      const answer = new Promise((resolve) => (own.onmessage = ({ data }) => resolve(JSON.parse(data))));
+      own.send(JSON.stringify({ id: 1, method: "SystemInfo.getProcessInfo" }));
+      const { result, error } = await answer;
+      own.close();
+      if (error) throw new Error(error.message);
+      return result.processInfo;
+    },
     async eval(expression) {
       const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
       if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);

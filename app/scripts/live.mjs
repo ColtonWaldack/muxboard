@@ -16,7 +16,8 @@ export const root = mkdtempSync(join(tmpdir(), "mb-gate-"));
 export const data = join(root, "data");
 mkdirSync(data);
 
-const muxboard = join(app, "../target/debug", windows ? "muxboard.exe" : "muxboard");
+// MB_MUXBOARD names another build.
+const muxboard = process.env.MB_MUXBOARD ?? join(app, "../target/debug", windows ? "muxboard.exe" : "muxboard");
 export const daemon = spawn(muxboard, ["daemon"], {
   env: { ...process.env, MUXBOARD_DATA_DIR: data }, windowsHide: true, stdio: "ignore",
 });

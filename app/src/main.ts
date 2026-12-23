@@ -40,7 +40,7 @@ backend.setZoom(config.ui_zoom);
 async function replaceOldDaemon(): Promise<never> {
   const answer = await ask(
     "muxboard has been updated",
-    "The background process is still the other version and does not work with this window. Restarting it ends the terminals that are running. Your folders, tabs and panes come back.",
+    "The background process is from another version and does not work with this window. Restarting it ends the terminals that are running. Your folders, tabs and panes come back.",
     [{ value: "quit", label: "Quit" }, { value: "restart", label: "Restart it" }],
   );
   if (answer !== "restart") backend.closeWindow();

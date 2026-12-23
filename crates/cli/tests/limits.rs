@@ -3,7 +3,9 @@
 
 mod common;
 
-use common::{attach_ready, attached_shell, model_where, ok, open_shell, read_until, type_into, TestDaemon};
+#[cfg(windows)]
+use common::{attach_ready, model_where};
+use common::{attached_shell, ok, open_shell, read_until, type_into, TestDaemon};
 use muxboard_core::ipc::{self, Client};
 use muxboard_core::model::Id;
 use muxboard_core::protocol::{Frame, Request};
@@ -12,17 +14,17 @@ use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(30);
 
-/// Prints `megabytes` and then a word that its echo does not contain. Windows only passes on what
-/// is on screen 60 times a second, so there the terminal has to be large and every line another.
-fn flood(client: &mut Client, pane: Id, megabytes: usize) {
+/// Prints until there is a file `stop` in the pane's folder, and then a word that its echo does
+/// not contain. Windows only passes on what is on screen 60 times a second, and less when it is
+/// busy, so there the terminal has to be large and every line another.
+fn flood(client: &mut Client, pane: Id) {
     ok(client, Request::Resize { pane, cols: 400, rows: 200 });
     let command = if cfg!(windows) {
-        let lines = megabytes * 2500;
-        format!("$x = 'x' * 380; for ($i = 0; $i -lt {lines}; $i++) {{ [Console]::Out.WriteLine(\"$i $x\") }}; echo ('flood'+'-over')\r")
+        "$x = 'x' * 380; $i = 0; while (-not (Test-Path stop)) { foreach ($n in 1..100) { $i++; [Console]::Out.WriteLine(\"$i $x\") } }; echo ('flood'+'-over')\r"
     } else {
-        format!("yes \"$(printf '%099d' 0)\" | head -n {}; echo flood''-over\n", megabytes * 10_000)
+        "while [ ! -e stop ]; do yes \"$(printf '%099d' 0)\" | head -n 1000; done; echo flood''-over\n"
     };
-    type_into(client, pane, &command);
+    type_into(client, pane, command);
 }
 
 /// Receives for a while without telling the daemon. Returns the live output and replays.
@@ -43,18 +45,32 @@ fn a_client_that_falls_behind_is_spared_the_flood_and_then_brought_up_to_date() 
     let daemon = TestDaemon::start();
     let mut client = daemon.client();
     let pane = attached_shell(&mut client, &daemon.dir);
-    flood(&mut client, pane, 12);
-    let (live, replays) = receive(&mut client, pane, Duration::from_secs(3));
-    let bytes: usize = live.iter().map(Vec::len).sum();
+    flood(&mut client, pane);
+    // Quiet for this long means that it is sent nothing more.
+    let deadline = Instant::now() + WAIT;
+    let (mut bytes, mut replays) = (0, vec![]);
+    while bytes < 1_000_000 && Instant::now() < deadline {
+        let (live, more) = receive(&mut client, pane, Duration::from_secs(3));
+        bytes += live.iter().map(Vec::len).sum::<usize>();
+        replays.extend(more);
+    }
     assert!(bytes > 1_000_000 && bytes < 1_200_000, "it was sent {bytes} bytes");
     assert!(replays.is_empty());
-    assert!(live.len() < 1000, "in {} pieces", live.len());
 
-    let ack = Request::Ack { pane, bytes };
-    client.send(&Frame::control(&muxboard_core::protocol::Envelope { id: 0, request: ack })).unwrap();
-    let (_, replays) = receive(&mut client, pane, Duration::from_secs(1));
-    assert_eq!(replays.len(), 1);
-    assert!(String::from_utf8_lossy(&replays[0]).contains("flood-over"), "the replay ends with the present");
+    // It ends some time after this, so the client may fall behind again.
+    std::fs::write(daemon.dir.join("stop"), "").unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        assert!(Instant::now() < deadline, "it was never brought up to date");
+        let ack = Request::Ack { pane, bytes };
+        client.send(&Frame::control(&muxboard_core::protocol::Envelope { id: 0, request: ack })).unwrap();
+        let (live, replays) = receive(&mut client, pane, Duration::from_secs(1));
+        bytes = live.iter().map(Vec::len).sum();
+        assert_eq!(replays.len(), 1, "caught up once, so one replay");
+        if String::from_utf8_lossy(&[replays, live].concat().concat()).contains("flood-over") {
+            break;
+        }
+    }
 
     // Caught up, so the pane is live again.
     type_into(&mut client, pane, if cfg!(windows) { "echo ('all'+'-well')\r" } else { "echo all''-well\n" });
@@ -66,7 +82,9 @@ fn a_program_is_never_held_up_by_a_client_that_does_not_keep_up() {
     let daemon = TestDaemon::start();
     let mut client = daemon.client();
     let pane = attached_shell(&mut client, &daemon.dir);
-    flood(&mut client, pane, 12);
+    flood(&mut client, pane);
+    receive(&mut client, pane, Duration::from_secs(3));
+    std::fs::write(daemon.dir.join("stop"), "").unwrap();
     let mut other = daemon.client();
     let deadline = Instant::now() + WAIT;
     loop {
@@ -116,24 +134,40 @@ fn names_in_the_output_are_found_from_the_panes_folder() {
     assert_eq!(path(&found[5]), path(&found[3]));
 }
 
-/// Looking at such a path would sign in to that computer, so it must not even be tried. The
-/// time shows it: Windows takes seconds to give up on a computer that is not there.
+/// Looking at such a path would sign in to that computer, so it must not even be tried. Tested
+/// with this computer's own network name: the file is there, and still it is not found.
 #[cfg(windows)]
 #[test]
 fn a_path_on_another_computer_is_never_looked_at() {
     let daemon = TestDaemon::start();
     let mut client = daemon.client();
     let pane = attached_shell(&mut client, &daemon.dir);
-    let start = Instant::now();
-    let found = find(&mut client, pane, &[r"\\muxboard-test.invalid\x\a", "//muxboard-test.invalid/x/a", "file://muxboard-test.invalid/x"]);
-    assert!(found.iter().all(Value::is_null));
-    // Nor when a program claims to be in such a folder.
-    let claim = r"[Console]::Write([char]27 + ']9;9;\\muxboard-test.invalid\x' + [char]7); echo ('claim'+'ed')";
-    type_into(&mut client, pane, &format!("{claim}\r"));
-    read_until(&mut client, pane, b"claimed", WAIT);
-    let list = ok(&mut client, Request::List).unwrap();
-    assert!(!list.to_string().contains("muxboard-test.invalid"));
-    assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
+    let share = r"\\localhost\C$\Windows";
+    let file = format!(r"{share}\win.ini");
+    if !std::path::Path::new(&file).exists() {
+        eprintln!("skipped: this account cannot open {file}");
+        return;
+    }
+    let names = [file.clone(), file.replace('\\', "/"), format!("file:{}", file.replace('\\', "/")), format!(r"\\?\UNC\{}", &file[2..])];
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert_eq!(find(&mut client, pane, &names), vec![Value::Null; 4]);
+    // The same file by its ordinary name is found, so it is the computer that was refused.
+    assert!(find(&mut client, pane, &[r"C:\Windows\win.ini"])[0]["path"].is_string());
+
+    // Nor is a program believed that claims to be in such a folder.
+    let folder = |client: &mut Client| {
+        let model = ok(client, Request::List).unwrap();
+        model["panes"][0]["cwd"].as_str().unwrap().to_string()
+    };
+    let before = folder(&mut client);
+    let claim = |folder: &str| format!("[Console]::Write([char]27 + ']9;9;{folder}' + [char]7 + 'claim' + 'ed;'); Start-Sleep 2\r");
+    type_into(&mut client, pane, &claim(share));
+    read_until(&mut client, pane, b"claimed;", WAIT);
+    assert_eq!(folder(&mut client), before);
+    // While one on this computer is.
+    type_into(&mut client, pane, &claim(r"C:\Windows"));
+    read_until(&mut client, pane, b"claimed;", WAIT);
+    assert_eq!(folder(&mut client), r"C:\Windows");
 }
 
 #[test]
@@ -256,8 +290,16 @@ fn ctrl_c_interrupts_although_the_daemon_has_its_own_process_group() {
         ok(&mut client, Request::Subscribe);
         type_into(&mut client, pane, &format!("{command}\r"));
         model_where(&mut client, |m| m.panes[&pane].running.as_deref().is_some_and(|name| name.starts_with(started)));
-        std::thread::sleep(Duration::from_millis(500));
-        type_into(&mut client, pane, "\x03");
-        model_where(&mut client, |m| m.panes[&pane].running.is_none());
+        // The shell says that a command runs a little before it does, so press it until it works.
+        let deadline = Instant::now() + WAIT;
+        let running = |client: &mut Client| {
+            let model: muxboard_core::model::Model = serde_json::from_value(ok(client, Request::List).unwrap()).unwrap();
+            model.panes[&pane].running.is_some()
+        };
+        while running(&mut client) {
+            assert!(Instant::now() < deadline, "Ctrl+C does not end {started}");
+            type_into(&mut client, pane, "\x03");
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 }

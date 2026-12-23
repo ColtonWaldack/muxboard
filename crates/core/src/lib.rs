@@ -5,6 +5,7 @@ pub mod config;
 pub mod gitx;
 pub mod ipc;
 pub mod model;
+pub mod opener;
 pub mod paths;
 pub mod project;
 pub mod protocol;

@@ -12,6 +12,7 @@
   "app": {
     "windows": [
       {
+        "create": false,
         "title": "muxboard",
         "width": 1280,
         "height": 800,
@@ -28,13 +29,15 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis", "app"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": { "nsis": { "installerHooks": "windows/hooks.nsh" } },
+    "macOS": { "minimumSystemVersion": "13.0", "signingIdentity": "-" }
   }
 }

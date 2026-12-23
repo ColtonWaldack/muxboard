@@ -14,7 +14,7 @@ export type SidebarHooks = {
   jump(): void;
 };
 
-const SPIN_MS = 900;
+const SPIN_MS = 1200;
 /** A press that moves further than this is a drag, not a click. */
 const DRAG_PX = 4;
 

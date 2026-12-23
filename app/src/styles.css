@@ -75,7 +75,8 @@ kbd {
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber-mark); flex: none; }
 .spin { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--line-strong); border-top-color: var(--t2); flex: none; }
 @media (prefers-reduced-motion: no-preference) {
-  .spin { animation: spin .9s linear infinite; }
+  /* In steps, because it turns for as long as an agent works: smoothly it takes 12% of a core. */
+  .spin { animation: spin 1.2s steps(8) infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 }
 .close, .repo button, .tab button, .tabs .add, .acts button, .find button, .dismiss {

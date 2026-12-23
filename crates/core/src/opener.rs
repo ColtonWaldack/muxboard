@@ -3,14 +3,40 @@
 //! What is opened was named by text in a terminal, so nothing here may ever run it. That rules
 //! out the system's default program for a file: for a script or a program, that is to start it.
 
+use crate::shellint::program_name;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The command that opens `path` in the editor from the settings, else in VS Code if `find`
 /// finds it, else in what every system has: a plain text editor, or the file manager.
 pub fn command(editor: &[String], path: &Path, line: Option<u32>, find: impl Fn(&str) -> Option<PathBuf>) -> Vec<String> {
-    let _ = (editor, line, find("code"));
-    vec![path.to_string_lossy().into_owned()]
+    let file = path.to_string_lossy().into_owned();
+    let mut argv = editor.to_vec();
+    if argv.is_empty() && find("code").is_some() {
+        argv.push("code".into());
+    }
+    if argv.is_empty() {
+        let plain: &[&str] = match (path.is_dir(), std::env::consts::OS) {
+            (true, "windows") => &["explorer.exe"],
+            (false, "windows") => &["notepad.exe"],
+            (true, "macos") => &["open"],
+            (false, "macos") => &["open", "-t"],
+            _ => &["xdg-open"],
+        };
+        return plain.iter().map(|arg| arg.to_string()).chain([file]).collect();
+    }
+    if argv.iter().any(|arg| arg.contains("{file}")) {
+        let line = line.unwrap_or(1).to_string();
+        return argv.iter().map(|arg| arg.replace("{line}", &line).replace("{file}", &file)).collect();
+    }
+    let at = line.map(|line| format!("{file}:{line}"));
+    let program = program_name(&argv[0]);
+    match (program.trim_end_matches("-insiders"), at) {
+        ("code" | "cursor" | "codium" | "vscodium" | "windsurf", Some(at)) => argv.extend(["--goto".into(), at]),
+        ("zed" | "subl", Some(at)) => argv.push(at),
+        _ => argv.push(file),
+    }
+    argv
 }
 
 /// Looks for a program on PATH and, on a Mac, where Homebrew and editors put theirs: an app
@@ -45,7 +71,17 @@ pub fn open_url(url: &str) -> Result<(), String> {
 }
 
 fn url_command(url: &str) -> Result<Vec<String>, String> {
-    Err(url.to_string())
+    let web = url.starts_with("https://") || url.starts_with("http://");
+    if !web || url.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"') {
+        return Err(format!("This is not a web address: {url}"));
+    }
+    let program: &[&str] = match std::env::consts::OS {
+        // Not through a shell or the Explorer, which both take parts of an address for their own.
+        "windows" => &["rundll32.exe", "url.dll,FileProtocolHandler"],
+        "macos" => &["open"],
+        _ => &["xdg-open"],
+    };
+    Ok(program.iter().map(|arg| arg.to_string()).chain([url.to_string()]).collect())
 }
 
 fn start(argv: &[String]) -> Result<(), String> {

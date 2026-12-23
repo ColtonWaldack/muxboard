@@ -172,7 +172,8 @@ await gate(async () => {
     await page.until(`!${term(pane)}.text().includes("line 2 end") && ${term(pane)}.text().includes("line 200 end")`, "only the screen to be left");
     await page.goto(url);
     await shows(pane, "line 200 end");
-    if (await page.eval(`${term(pane)}.text().includes("line 2 end")`)) throw new Error("it came back");
+    // The replay still has it, and right after it that it was cleared.
+    await page.until(`!${term(pane)}.text().includes("line 2 end")`, "it to stay forgotten");
   });
 
   await check("a second replay replaces what is there", async () => {
