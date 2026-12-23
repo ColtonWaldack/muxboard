@@ -15,6 +15,12 @@ const packages = JSON.parse(cargo("metadata", "--format-version", "1")).packages
   .filter((one) => one.source && shipped.has(`${one.name} v${one.version}`))
   .map((one) => ({ name: `${one.name} ${one.version}`, license: one.license ?? "see its text", home: one.repository, dir: dirname(one.manifest_path) }));
 
+// muxboard has no browser, no cloud and no remote access, which is why it has no policies to lock
+// them on managed computers either. See "Managed Macs" in SECURITY.md before letting one of these in.
+const NETWORK = /^(reqwest|hyper|ureq|curl|isahc|attohttpc|h2|h3|quinn|iroh|tungstenite|tokio-tungstenite|russh|ssh2|libssh.*|rustls|native-tls|openssl)$|^tauri-plugin-(http|websocket|updater|upload|localhost|shell|opener|deep-link)$/;
+const online = packages.filter((one) => NETWORK.test(one.name.split(" ")[0]));
+if (online.length > 0) throw new Error(`These can go online or start programs, and are not meant to be in the app: ${online.map((one) => one.name).join(", ")}`);
+
 const waiting = Object.keys(JSON.parse(readFileSync(join(app, "package.json"), "utf8")).dependencies);
 for (const name of waiting) {
   const dir = join(app, "node_modules", name);

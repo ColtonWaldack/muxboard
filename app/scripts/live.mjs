@@ -18,7 +18,14 @@ export const root = mkdtempSync(join(tmpdir(), "mb-gate-"));
 export const data = join(root, "data");
 mkdirSync(data);
 // What a Mac gives its users. The bash that comes with it cannot say when a command starts.
-if (mac) writeFileSync(join(data, "config.json"), JSON.stringify({ shell: ["/bin/zsh"] }));
+// Its prompt is short here: GitHub's machines have names so long that it takes two lines, and a
+// shell that redraws such a prompt in a narrower pane wipes the line above it from the replay.
+if (mac) {
+  writeFileSync(join(data, "config.json"), JSON.stringify({ shell: ["/bin/zsh"] }));
+  mkdirSync(join(root, "zsh"));
+  writeFileSync(join(root, "zsh/.zshrc"), "PS1='%# '\n");
+  process.env.ZDOTDIR = join(root, "zsh");
+}
 
 // MB_MUXBOARD names another build.
 const muxboard = process.env.MB_MUXBOARD ?? join(app, "../target/debug", windows ? "muxboard.exe" : "muxboard");

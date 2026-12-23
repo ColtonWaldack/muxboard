@@ -31,21 +31,24 @@ if (windows) {
   for (const program of [window, muxboard]) console.log(`${program}: ${run("lipo", "-archs", program)}`);
 }
 
-/** Connections of the app, its background process and its web view, apart from those within this computer. */
+/**
+ * Connections of the app, its background process and its web view, apart from those within this
+ * computer, and ports on which they wait for one.
+ */
 function connections() {
   if (windows) {
     return powershell(`
       $all = Get-CimInstance Win32_Process
       $ids = @(($all | Where-Object Name -in 'muxboard-app.exe', 'muxboard.exe').ProcessId)
       $ids += ($all | Where-Object { $_.Name -eq 'msedgewebview2.exe' }).ProcessId
-      Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -in $ids -and $_.RemoteAddress -notin '127.0.0.1', '::1', '0.0.0.0', '::' } |
+      Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -in $ids -and ($_.State -eq 'Listen' -or $_.RemoteAddress -notin '127.0.0.1', '::1', '0.0.0.0', '::') } |
         ForEach-Object { $id = $_.OwningProcess; $one = $all | Where-Object ProcessId -eq $id
-          "$($one.Name) $([regex]::Match($one.CommandLine, '--utility-sub-type=\\S+|--type=\\S+').Value) -> $($_.RemoteAddress):$($_.RemotePort)" }`)
+          "$($one.Name) $([regex]::Match($one.CommandLine, '--utility-sub-type=\\S+|--type=\\S+').Value) $($_.State) $($_.LocalAddress):$($_.LocalPort) -> $($_.RemoteAddress):$($_.RemotePort)" }`)
       .split(/\r?\n/).filter(Boolean);
   }
   let text = "";
   try { text = run("lsof", "-nP", "-i"); } catch {} // It ends with an error when there is nothing to list.
-  return text.split("\n").filter((line) => /^(muxboard|com\.apple\.WebKit|com\.apple)/.test(line) && line.includes("->") && !/->(127\.0\.0\.1|\[::1\])/.test(line));
+  return text.split("\n").filter((line) => /^(muxboard|com\.apple\.WebKit|com\.apple)/.test(line) && (line.includes("(LISTEN)") || (line.includes("->") && !/->(127\.0\.0\.1|\[::1\])/.test(line))));
 }
 
 const picture = (name) => {
@@ -81,8 +84,8 @@ try {
   started.kill();
   run(muxboard, "stop");
 }
-if (seen.size > 0) throw new Error(`something went online:\n${[...seen].join("\n")}`);
-console.log(`no connection to another computer in ${windows ? 180 : 60} seconds`);
+if (seen.size > 0) throw new Error(`something went online or waits for a connection:\n${[...seen].join("\n")}`);
+console.log(`no connection to another computer and no open port in ${windows ? 180 : 60} seconds`);
 
 if (windows) {
   run(join(window, "../uninstall.exe"), "/S");

@@ -36,6 +36,21 @@ Please report it privately, through **Security → Report a vulnerability** on G
 - Dependencies are checked against the RustSec and npm advisories before a release is made. The build steps it uses from others are pinned to exact versions.
 - Each release is installed on a clean Windows and a clean Mac and watched for connections to other computers. There must be none.
 
+## Managed Macs
+
+cmux lets an organization lock its browser, cloud and remote access features with a configuration profile. muxboard has no such keys, because there is nothing to lock:
+
+| What a profile for cmux can turn off | In muxboard |
+|---|---|
+| The built-in browser, and which sites it may open | There is none. Web addresses open in the system's browser, where its own policies apply |
+| Cloud machines, remote control, finding other devices, SSH, file transfer | There are none. It opens no network port and connects to nothing |
+| Telemetry, automatic updates, webhooks, computer use, uploading of AI credentials | There are none |
+| The local automation socket (`SocketControlMode`) | **Not covered.** Any program of the same user can use the `muxboard` command and type into its terminals, and no policy narrows that |
+
+So a Mac keeps those locks when someone uses muxboard instead of cmux. What people run inside a terminal, such as `ssh`, is up to them in both. To allow or block muxboard itself, its bundle ID is `dev.muxboard.desktop`.
+
+This is checked, not just promised: a release cannot be built with a networking library in it, and fails if the installed app connects to another computer or opens a port. If a browser, cloud or remote feature is ever added, it has to honor forced preferences from its first version.
+
 ## What it does not do
 
 - **Approving a command approves what it calls.** After you approve `npm ci`, it runs whatever the `package.json` of that branch says.

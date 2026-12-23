@@ -80,6 +80,11 @@ export async function startBrowser(port, scale = 1) {
       complaints.push(`${params.entry.text} ${params.entry.url ?? ""}`);
     }
   };
+  // It may be gone before it has answered, above all when it was asked to close.
+  socket.onclose = () => {
+    for (const { reject } of waiting.values()) reject(new Error("the browser is gone"));
+    waiting.clear();
+  };
   const send = (method, params = {}) => new Promise((resolve, reject) => {
     waiting.set(++next, { resolve, reject });
     socket.send(JSON.stringify({ id: next, method, params }));
