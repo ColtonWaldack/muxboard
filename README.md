@@ -14,6 +14,16 @@ cargo build
 cargo test
 ```
 
+Interface checks run in a headless browser and open no window:
+
+```
+cd app
+npm install
+npm test                     # unit tests
+node scripts/gate.mjs        # end to end, against a real daemon and real shells
+node scripts/shots.mjs out   # screenshots of a sample scene
+```
+
 If an older standalone Rust is earlier on `PATH`, put `~/.cargo/bin` first so rustup's cargo is used.
 
 ## Run the app
