@@ -112,7 +112,7 @@ impl Scanner {
         let (code, rest) = sequence.split_once(';')?;
         match code {
             "0" | "2" => Some(Signal::Title(clean_text(rest))),
-            "7" => folder_from_url(rest).map(Signal::Cwd),
+            "7" => folder_from_url(rest).and_then(folder_said),
             "9" => osc_9(rest),
             "99" => self.osc_99(rest),
             "777" => {
@@ -163,6 +163,12 @@ fn notification(title: &str, body: &str) -> Option<Signal> {
     (!title.is_empty() || !body.is_empty()).then_some(Signal::Notify { title, body })
 }
 
+/// A folder that is worth believing. A real one with control characters in its name is not
+/// followed, because the name is shown and printed in other places.
+fn folder_said(folder: String) -> Option<Signal> {
+    (!folder.is_empty() && !folder.contains(char::is_control)).then_some(Signal::Cwd(folder))
+}
+
 /// OSC 9 is a notification, unless it starts with a number of its own: those are commands of
 /// ConEmu and Windows Terminal, of which only 9 (the current folder) matters here.
 fn osc_9(rest: &str) -> Option<Signal> {
@@ -170,8 +176,7 @@ fn osc_9(rest: &str) -> Option<Signal> {
     if first.is_empty() || !first.bytes().all(|byte| byte.is_ascii_digit()) {
         return notification("", rest);
     }
-    let folder = argument.trim_matches('"');
-    (first == "9" && !folder.is_empty()).then(|| Signal::Cwd(folder.to_string()))
+    if first == "9" { folder_said(argument.trim_matches('"').to_string()) } else { None }
 }
 
 /// The path in a `file://` address, whichever computer it names.
@@ -356,6 +361,12 @@ mod tests {
         for chunk in noise.chunks(37) {
             scanner.feed(chunk);
         }
+    }
+
+    #[test]
+    fn a_folder_with_control_characters_is_not_believed() {
+        assert_eq!(scan(b"\x1b]7;file:///tmp/%1b]52;c;eA==%07\x07"), vec![]);
+        assert_eq!(scan(b"\x1b]7;file:///tmp/a%0ab\x07"), vec![]);
     }
 
     #[test]

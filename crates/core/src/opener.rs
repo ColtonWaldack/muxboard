@@ -10,16 +10,23 @@ use std::process::{Command, Stdio};
 /// The command that opens `path` in the editor from the settings, else in VS Code if `find`
 /// finds it, else in what every system has: a plain text editor, or the file manager.
 pub fn command(editor: &[String], path: &Path, line: Option<u32>, find: impl Fn(&str) -> Option<PathBuf>) -> Vec<String> {
-    let file = path.to_string_lossy().into_owned();
+    let mut file = path.to_string_lossy().into_owned();
     let mut argv = editor.to_vec();
     if argv.is_empty() && find("code").is_some() {
         argv.push("code".into());
     }
     if argv.is_empty() {
         let plain: &[&str] = match (path.is_dir(), std::env::consts::OS) {
-            (true, "windows") => &["explorer.exe"],
+            (true, "windows") => {
+                // The Explorer reads what follows a comma as another argument, so show the nearest
+                // folder around it that has none.
+                let whole = path.ancestors().find(|path| !path.to_string_lossy().contains(','));
+                file = whole.unwrap_or(path).to_string_lossy().into_owned();
+                &["explorer.exe"]
+            }
             (false, "windows") => &["notepad.exe"],
-            (true, "macos") => &["open"],
+            // Only shows it. A program is a folder there, and opening that would start it.
+            (true, "macos") => &["open", "-R"],
             (false, "macos") => &["open", "-t"],
             _ => &["xdg-open"],
         };
@@ -151,10 +158,22 @@ mod tests {
     fn a_folder_opens_in_the_editor_or_the_file_manager() {
         let folder = std::env::temp_dir();
         let shown = folder.to_string_lossy().into_owned();
+        #[cfg(target_os = "macos")]
+        assert_eq!(command(&[], &folder, None, |_| None), ["open", "-R", &shown], "shown, not opened");
         assert_eq!(command(&["zed".into()], &folder, None, |_| None), ["zed", &shown]);
         let manager = command(&[], &folder, None, |_| None);
         assert_eq!(manager.last(), Some(&shown));
         assert!(["explorer.exe", "open", "xdg-open"].contains(&manager[0].as_str()));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_explorer_is_not_given_a_name_that_it_would_take_apart() {
+        let folder = std::env::temp_dir().join(format!("mb-comma-{},x", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let argv = command(&[], &folder, None, |_| None);
+        std::fs::remove_dir(&folder).unwrap();
+        assert_eq!(argv, ["explorer.exe".to_string(), folder.parent().unwrap().to_string_lossy().into_owned()]);
     }
 
     #[test]

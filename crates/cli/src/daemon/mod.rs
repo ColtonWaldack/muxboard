@@ -21,7 +21,7 @@ use muxboard_core::{config, gitx, paths, title};
 use projects::Step;
 use ptys::{Pty, Ring, CURSOR_REPORT, REPLAY_BYTES};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -112,8 +112,12 @@ pub struct Daemon {
     /// The pane with the keyboard and the client that said so. None when no window has it.
     focus: Option<(u64, Id)>,
     events: Sender<Msg>,
-    /// Folders to read the branch of.
-    lookups: Sender<String>,
+    /// Takes folders to read the branches of.
+    lookups: Sender<Vec<String>>,
+    /// Whether it is still at it, and the panes to look at after that. A pane counts once, however
+    /// often it says where it is.
+    looking: bool,
+    to_look_at: BTreeSet<Id>,
     trust: Trust,
     /// The last settings that could be read.
     config: Config,
@@ -154,8 +158,10 @@ pub fn run() -> io::Result<()> {
     if let Err(err) = shellint::write_files(&dir.join(SHELL_FILES)) {
         eprintln!("muxboard daemon: no shell integration: {err}");
     }
-    let daemon = Daemon {
+    let mut daemon = Daemon {
         lookups: projects::follow_branches(events.clone()),
+        looking: false,
+        to_look_at: BTreeSet::new(),
         trust: Trust::load(&dir),
         config: Config::default(),
         notice,
@@ -783,9 +789,8 @@ impl Daemon {
                 Signal::Bell => rt.attention.in_band("", focused, now()),
                 // Shells report their folder at every prompt.
                 Signal::Cwd(folder) => {
-                    // Anything can print this. A folder on another computer than the pane's own
-                    // is not believed: see `paths::host`.
-                    if paths::host(&folder).is_none_or(|host| paths::host(&model.cwd) == Some(host)) {
+                    // Anything can print this.
+                    if !paths::leaves(&folder, &model.cwd) {
                         model.cwd = folder;
                     }
                     prompted = true;

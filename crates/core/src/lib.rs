@@ -7,6 +7,8 @@ pub mod ipc;
 pub mod model;
 pub mod opener;
 pub mod paths;
+#[cfg(windows)]
+mod peer;
 pub mod project;
 pub mod protocol;
 pub mod scanner;

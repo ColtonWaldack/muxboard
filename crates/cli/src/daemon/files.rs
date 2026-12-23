@@ -22,8 +22,7 @@ pub fn find(name: &str, bases: &[String], home: &Path) -> Value {
         };
         let path = gitx::plain(&path);
         let text = path.to_string_lossy().into_owned();
-        // Never another computer than the one this pane is about: see `paths::host`.
-        if paths::host(&text).is_some_and(|host| paths::host(base) != Some(host)) {
+        if paths::leaves(&text, base) {
             return None;
         }
         let about = path.metadata().ok().filter(|about| about.is_file() || about.is_dir())?;

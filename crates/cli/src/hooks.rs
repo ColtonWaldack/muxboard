@@ -335,7 +335,8 @@ pub fn install(agent: Agent, dry_run: bool) -> Result<(), String> {
     }
     // Only a file without our hooks is worth going back to.
     if before.is_some() && without_hooks(text).map_err(refused)? == text {
-        write(&backup_of(&file), text)?;
+        // A copy keeps who may read it, as the file can hold keys.
+        std::fs::copy(&file, backup_of(&file)).map_err(|err| format!("{} could not be copied: {err}", file.display()))?;
     }
     write(&file, &after)?;
     println!("Added. Everything else in the file is as it was. To undo: muxboard hooks uninstall {}", name(agent));

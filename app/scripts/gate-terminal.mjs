@@ -4,7 +4,7 @@
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { sleep } from "./browser.mjs";
+import { sleep, until } from "./browser.mjs";
 import { check, data, front, gate, page, paneCount, prompt, root, runs, shows, url, windows } from "./live.mjs";
 
 const work = join(root, "work place");
@@ -52,7 +52,7 @@ await gate(async () => {
 
   await check("Ctrl+C copies a selection, and without one interrupts", async () => {
     await page.clickAt(await find(pane, "apple"), { count: 2 });
-    await page.press("ctrl+c");
+    await page.press(windows ? "ctrl+c" : "ctrl+shift+c"); // On a Mac copying has a key of its own.
     await page.until(`navigator.clipboard.readText().then((text) => text === "apple")`, "the word in the clipboard");
     const running = `muxboard.model().panes.find((p) => p.id === ${pane}).running`;
     const nap = windows ? "Start-Sleep 60" : "sleep 60";
@@ -64,6 +64,32 @@ await gate(async () => {
     // Windows drops what was typed ahead when it interrupts, so wait for the prompt.
     await page.until(`${running} === null`, "the prompt");
     await runs(pane, "still", "-awake");
+  });
+
+  await check("pasted text cannot press keys, and does not run a line without asking", async () => {
+    const line = () => page.eval(`${term(pane)}.screen().filter(Boolean).at(-1)`);
+    const pasted = async (text) => {
+      await page.eval(`navigator.clipboard.writeText(${JSON.stringify(text)})`);
+      await page.press("ctrl+v", ["paste"]);
+    };
+    await pasted("echo safe\x1b[201~\x03-text");
+    await until(async () => (await line()).includes("echo safe[201~-text"), "the text without its control characters");
+    await page.press("ctrl+c");
+    await sleep(300);
+    // A shell that can tell a paste from typing shows it and waits for Enter.
+    const asks = await page.eval(`!${term(pane)}.bracketedPaste`);
+    const two = "echo ('one'+'-ran')\necho ('two'+'-ran')\n";
+    if (!asks) return;
+    await pasted(two);
+    await page.until("document.querySelector('dialog[open] p').textContent.includes(\"echo ('two'+'-ran')\")", "the question");
+    await page.press("escape");
+    await sleep(300);
+    if (await page.eval(`${term(pane)}.text().includes("-ran")`)) throw new Error("it ran without an answer");
+    await pasted(two);
+    await page.until("document.querySelector('dialog[open]')", "the question");
+    await page.press("enter");
+    await shows(pane, "one-ran");
+    await shows(pane, "two-ran");
   });
 
   await check("Ctrl+V and a right click paste", async () => {

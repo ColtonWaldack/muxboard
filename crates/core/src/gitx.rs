@@ -4,7 +4,7 @@
 //! Everything else runs the `git` on PATH, or for a folder inside WSL the one in there.
 //! All of it can block, for seconds with a folder inside WSL that is not running yet.
 
-use crate::paths::same_path;
+use crate::paths::{self, same_path};
 use crate::shellint::wsl_folder;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -40,12 +40,25 @@ pub fn checkout(folder: &str) -> Option<Checkout> {
         Ok(link) => plain(&top.join(native(link.strip_prefix("gitdir:")?.trim(), &beside))),
         Err(_) => top.join(".git"),
     };
+    let leaves = |path: &Path| paths::leaves(&path.to_string_lossy(), folder);
+    if leaves(&git_dir) {
+        return None;
+    }
     let common = std::fs::read_to_string(git_dir.join("commondir")).ok();
+    let common = common.map(|common| plain(&git_dir.join(native(common.trim(), &beside))));
+    if common.as_deref().is_some_and(leaves) {
+        return None;
+    }
+    // A folder can say that it belongs to any repo, so that repo has to say so as well.
+    let common = common.filter(|common| {
+        let back = std::fs::read_to_string(git_dir.join("gitdir")).unwrap_or_default();
+        let back = plain(&git_dir.join(native(back.trim(), &beside)));
+        !leaves(&back) && is_same(&back, &top.join(".git")) && git_dir.parent().is_some_and(|dir| is_same(dir, &common.join("worktrees")))
+    });
     let linked = common.is_some();
     let root = match common {
         None => top.clone(),
         Some(common) => {
-            let common = plain(&git_dir.join(native(common.trim(), &beside)));
             // The worktrees of a bare repo have no main checkout, so the repo itself stands for it.
             if common.ends_with(".git") { common.parent()?.to_path_buf() } else { common }
         }
@@ -54,6 +67,12 @@ pub fn checkout(folder: &str) -> Option<Checkout> {
     let root = if cfg!(unix) { root.canonicalize().unwrap_or(root) } else { root };
     let branch = std::fs::read_to_string(git_dir.join("HEAD")).ok().and_then(|head| branch_in(&head));
     Some(Checkout { top: beside, root: root.to_string_lossy().into_owned(), branch, linked })
+}
+
+/// Whether two paths are one place, also when they are spelled differently.
+fn is_same(a: &Path, b: &Path) -> bool {
+    let real = |path: &Path| path.canonicalize().ok();
+    same_path(&a.to_string_lossy(), &b.to_string_lossy()) || real(a).is_some_and(|a| Some(a) == real(b))
 }
 
 /// The branch in the text of a HEAD file.
@@ -286,6 +305,8 @@ fn git(folder: &str, args: &[&str]) -> Result<String, String> {
         command.env_remove(name);
     }
     let output = command
+        // A repo's own settings can name a program that git starts to watch its files.
+        .args(["-c", "core.fsmonitor=false"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
@@ -342,6 +363,46 @@ mod tests {
         fn path(&self, name: &str) -> String {
             self.dir.join(name).to_string_lossy().into_owned()
         }
+    }
+
+    #[test]
+    fn a_checkout_never_leads_to_another_computer() {
+        let repo = TempRepo::new();
+        let other = PathBuf::from(repo.path("other"));
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join(".git"), r"gitdir: \\127.0.0.1\mb-none\x").unwrap();
+        assert_eq!(checkout(&other.to_string_lossy()), None);
+        std::fs::remove_file(other.join(".git")).unwrap();
+        std::fs::create_dir(other.join(".git")).unwrap();
+        std::fs::write(other.join(".git/commondir"), r"\\127.0.0.1\mb-none\x").unwrap();
+        assert_eq!(checkout(&other.to_string_lossy()), None);
+    }
+
+    /// What was approved for a repo would otherwise count for any folder that says it belongs to it.
+    #[test]
+    fn a_folder_cannot_claim_to_be_a_worktree_of_another_repo() {
+        let repo = TempRepo::new();
+        let real = add_worktree(&repo.root, "real", "main").unwrap();
+        let link = std::fs::read_to_string(Path::new(&real).join(".git")).unwrap();
+        let claims = PathBuf::from(repo.path("claims"));
+        let root = || checkout(&claims.to_string_lossy()).unwrap().root;
+        std::fs::create_dir_all(claims.join(".git")).unwrap();
+        std::fs::write(claims.join(".git/commondir"), format!("{}/.git", repo.root)).unwrap();
+        assert!(same_path(&root(), &claims.to_string_lossy()), "{}", root());
+        std::fs::remove_dir_all(claims.join(".git")).unwrap();
+        std::fs::write(claims.join(".git"), link).unwrap();
+        assert!(same_path(&root(), &claims.to_string_lossy()), "{}", root());
+        assert!(same_path(&checkout(&real).unwrap().root, &repo.root), "a real one still belongs to it");
+    }
+
+    #[test]
+    fn git_does_not_start_the_program_that_a_repo_names_for_watching_files() {
+        let repo = TempRepo::new();
+        let ran = repo.path("ran").replace('\\', "/");
+        repo.git(&["config", "core.fsmonitor", &format!("echo x > '{ran}'; false")]);
+        let made = add_worktree(&repo.root, "new", "main").unwrap();
+        remove_worktree(&repo.root, &made, true).unwrap();
+        assert!(!Path::new(&ran).exists());
     }
 
     impl Drop for TempRepo {

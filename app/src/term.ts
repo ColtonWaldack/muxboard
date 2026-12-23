@@ -5,10 +5,10 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { type ILink, type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { backend } from "./backend.ts";
-import { notice } from "./dialogs.ts";
+import { ask, notice } from "./dialogs.ts";
 import { h } from "./dom.ts";
 import { Find } from "./find.ts";
-import { findLinks, type Link } from "./links.ts";
+import { cleanPaste, findLinks, type Link } from "./links.ts";
 import type { Id } from "./model.ts";
 
 const DARK: ITheme = {
@@ -94,8 +94,8 @@ export class TermView {
       linkHandler: {
         allowNonHttpProtocols: true,
         activate: (event, address) => this.#follow(event, { address }),
-        hover: () => this.#hint(true),
-        leave: () => this.#hint(false),
+        hover: (_event, address) => this.#hint(address),
+        leave: () => this.#hint(null),
       },
       minimumContrastRatio: 4.5,
       theme: prefersLight.matches ? LIGHT : DARK,
@@ -109,6 +109,12 @@ export class TermView {
     this.#term.onResize(() => this.#sendSize());
     this.#term.attachCustomKeyEventHandler((event) => this.#key(event));
     this.#term.registerLinkProvider({ provideLinks: (row, done) => void this.#links(row).then(done, () => done(undefined)) });
+    // Before the terminal's own handler, which passes on whatever is in the text.
+    this.host.addEventListener("paste", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void this.paste(event.clipboardData?.getData("text/plain") ?? "");
+    }, { capture: true });
     this.host.addEventListener("contextmenu", () => {
       // As in the Windows console. A program that follows the mouse gets the click instead.
       if (!mac && this.#term.modes.mouseTrackingMode === "none" && !this.copy()) this.pasteClipboard();
@@ -180,8 +186,19 @@ export class TermView {
   }
 
   /** Enters text as pasted, which programs can tell from typed text. */
-  paste(text: string): void {
-    this.#term.paste(text);
+  async paste(text: string): Promise<void> {
+    const clean = cleanPaste(text);
+    const lines = clean.trimEnd().split(/\r\n?|\n/);
+    // A program that can tell waits for Enter. Others run every line as it arrives.
+    if (/[\r\n]/.test(clean) && !this.#term.modes.bracketedPasteMode) {
+      const shown = lines.slice(0, 8).map((line) => (line.length > 120 ? `${line.slice(0, 120)}…` : line));
+      const more = lines.length > shown.length ? `\n… and ${lines.length - shown.length} more` : "";
+      const title = lines.length === 1 ? "Paste and run this line?" : `Paste and run ${lines.length} lines?`;
+      const answer = await ask(title, `This terminal runs a line as soon as it is pasted.\n\n${shown.join("\n")}${more}`,
+        [{ value: "cancel", label: "Cancel" }, { value: "paste", label: "Paste" }]);
+      if (answer !== "paste") return;
+    }
+    this.#term.paste(clean);
   }
 
   pasteClipboard(): void {
@@ -217,6 +234,10 @@ export class TermView {
   /** The text in scrollback and on screen. */
   text(): string {
     return this.#lines(0).join("\n");
+  }
+
+  get bracketedPaste(): boolean {
+    return this.#term.modes.bracketedPasteMode;
   }
 
   /** The lines on screen. */
@@ -305,8 +326,8 @@ export class TermView {
         range: { start: cells[link.start], end: cells[link.end - 1] },
         text: text.slice(link.start, link.end),
         activate: (event: MouseEvent) => this.#follow(event, target),
-        hover: () => this.#hint(true),
-        leave: () => this.#hint(false),
+        hover: () => this.#hint("url" in link ? link.url : file!.path),
+        leave: () => this.#hint(null),
       }];
     });
   }
@@ -325,8 +346,9 @@ export class TermView {
     open().catch((error) => notice(error instanceof Error ? error.message : String(error)));
   }
 
-  #hint(on: boolean): void {
-    this.host.title = on ? `${mac ? "⌘" : "Ctrl+"}click to open` : "";
+  /** Says how to open a link, and where it leads, which its text may not say. */
+  #hint(target: string | null): void {
+    this.host.title = target === null ? "" : `${mac ? "⌘" : "Ctrl+"}click to open ${target}`;
   }
 
   #refit(): void {

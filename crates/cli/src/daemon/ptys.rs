@@ -2,6 +2,7 @@
 
 use super::Msg;
 use muxboard_core::model::Id;
+use muxboard_core::opener;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
@@ -101,6 +102,13 @@ pub struct Pty {
     killer: Box<dyn ChildKiller + Send + Sync>,
 }
 
+/// Whether Windows runs this program through cmd.exe, which reads some characters in the arguments
+/// as its own.
+fn is_batch(program: &str) -> bool {
+    let found = opener::find_program(program).unwrap_or_else(|| program.into());
+    found.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("cmd") || kind.eq_ignore_ascii_case("bat"))
+}
+
 impl Pty {
     /// Starts `argv` and three threads: one sends
     /// its output to the daemon, one reports its exit, and one writes what is typed, so that
@@ -114,6 +122,9 @@ impl Pty {
     ) -> Result<Pty, String> {
         if argv.is_empty() {
             return Err("there is nothing to run".into());
+        }
+        if cfg!(windows) && is_batch(&argv[0]) && argv[1..].iter().any(|arg| arg.contains(['&', '|', '<', '>', '^', '%', '"', '\r', '\n'])) {
+            return Err(format!("{} is a batch file, and Windows would run parts of these arguments as commands", argv[0]));
         }
         let size = PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 };
         let pair = native_pty_system().openpty(size).map_err(|err| err.to_string())?;

@@ -66,15 +66,26 @@ pub fn same_path(a: &str, b: &str) -> bool {
     plain(a) == plain(b)
 }
 
-/// The other computer a path is on, such as `nas` in `\\nas\files`. None for a local path and for
-/// folders inside WSL.
+/// Whether `path` is on another computer than `from`, a folder that the user chose.
 ///
-/// Text in a terminal can name any path, and on Windows merely looking at one on another
-/// computer signs in to it. So such a path is only used where the user chose that computer.
-pub fn host(path: &str) -> Option<String> {
+/// Text in a terminal and files in a repo can name any path, and on Windows merely looking at one
+/// on another computer signs in to it. So nothing may look at such a path because they named it.
+pub fn leaves(path: &str, from: &str) -> bool {
+    match host(path).as_deref() {
+        None => false,
+        // Windows has spellings that reach anything, its devices included: `\\?\`, `\\.\` and `\??\`.
+        Some("?" | "." | "??") => true,
+        there => there != host(from).as_deref(),
+    }
+}
+
+/// The computer a path is on, such as `nas` in `\\nas\files`. None for this one, and for folders
+/// inside WSL.
+fn host(path: &str) -> Option<String> {
     let slash = |c: char| c == '/' || c == '\\';
-    let rest = path.strip_prefix(slash)?.strip_prefix(slash)?;
-    let host = rest.split(slash).next()?.to_lowercase();
+    let rest = path.strip_prefix(slash)?;
+    let first = rest.strip_prefix(slash).or(rest.starts_with("??").then_some(rest))?;
+    let host = first.split(slash).next()?.to_lowercase();
     (!["wsl.localhost", "wsl$"].contains(&host.as_str())).then_some(host)
 }
 
@@ -136,13 +147,27 @@ mod tests {
 
     #[test]
     fn paths_on_other_computers_are_told_apart() {
-        assert_eq!(host(r"\\NAS\files\x").as_deref(), Some("nas"));
-        assert_eq!(host("//evil.example/share").as_deref(), Some("evil.example"));
-        assert_eq!(host(r"\/evil\share").as_deref(), Some("evil"));
-        assert_eq!(host(r"\\?\UNC\evil\share").as_deref(), Some("?"));
-        assert_eq!(host(r"\\.\pipe\x").as_deref(), Some("."));
+        // Windows opens every one of these over the network, or as a device.
+        let elsewhere = [
+            r"\\evil\share",
+            "//evil.example/share",
+            r"\/evil\share",
+            r"\\evil@80\share",
+            r"\\?\UNC\evil\share",
+            r"\\.\UNC\evil\share",
+            r"\??\UNC\evil\share",
+            "/??/UNC/evil/share",
+            r"\\.\pipe\x",
+            r"\??\C:\code",
+        ];
+        for path in elsewhere {
+            assert!(leaves(path, r"C:\code"), "{path}");
+            assert!(leaves(path, r"\\nas\files"), "{path}");
+        }
+        assert!(leaves(r"\??\UNC\evil\share\b", r"\??\UNC\evil\share"), "nobody chooses a folder in such a spelling");
+        assert!(!leaves(r"\\NAS\files\x", r"\\nas\files"), "the computer the user chose");
         for local in [r"C:\code", "/home/x", "src/a.rs", "", r"\code", r"\\wsl.localhost\Ubuntu\home", r"\\wsl$\Ubuntu"] {
-            assert_eq!(host(local), None, "{local}");
+            assert!(!leaves(local, r"C:\code"), "{local}");
         }
     }
 

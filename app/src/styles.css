@@ -165,7 +165,7 @@ kbd {
 /* A question on top of a dialog takes its place. */
 .dlg:has(~ .dlg) { visibility: hidden; }
 .dlg h2 { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
-.dlg p { margin-top: 8px; color: var(--t2); line-height: 1.5; }
+.dlg p { margin-top: 8px; color: var(--t2); line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
 .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
 .btn { height: 30px; padding: 0 12px; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; color: var(--t1); background: none; border: 1px solid var(--line-strong); border-radius: var(--r); }
 .btn:hover { background: var(--sel); }

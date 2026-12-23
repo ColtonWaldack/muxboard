@@ -78,18 +78,19 @@ fn print(word: &str) -> String {
 #[test]
 fn the_branch_follows_the_shell() {
     let (_daemon, mut client, repo) = with_repo();
-    let (_, pane) = open_repo(&mut client, &repo);
+    // On Unix the plain shell of the other tests does not say when it shows a prompt.
+    let command = if cfg!(windows) { plain_shell() } else { vec!["/bin/bash".to_string()] };
+    let path = repo.to_string_lossy().into_owned();
+    let pane = ok(&mut client, Request::OpenFolder { path, command }).unwrap()["pane"].as_u64().unwrap() as Id;
     attach_ready(&mut client, pane);
+    ok(&mut client, Request::Subscribe);
     let model = model_where(&mut client, |m| m.panes[&pane].branch.as_deref() == Some("main"));
     assert!(model.repos[0].git);
     type_into(&mut client, pane, &enter("git switch -q -c other"));
     model_where(&mut client, |m| m.panes[&pane].branch.as_deref() == Some("other") && on(m, "other").is_some());
-    if cfg!(windows) {
-        // The shell the tests use elsewhere does not report its folder.
-        type_into(&mut client, pane, &enter("cd .."));
-        let model = model_where(&mut client, |m| m.panes[&pane].branch.is_none());
-        assert_eq!(model.workspaces[0].branch.as_deref(), Some("other"), "the workspace stays where it is");
-    }
+    type_into(&mut client, pane, &enter("cd .."));
+    let model = model_where(&mut client, |m| m.panes[&pane].branch.is_none());
+    assert_eq!(model.workspaces[0].branch.as_deref(), Some("other"), "the workspace stays where it is");
 }
 
 #[test]

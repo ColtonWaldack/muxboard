@@ -303,3 +303,24 @@ fn ctrl_c_interrupts_although_the_daemon_has_its_own_process_group() {
         }
     }
 }
+
+/// Batch files go through cmd.exe, which takes characters in their arguments for its own.
+#[cfg(windows)]
+#[test]
+fn an_argument_to_a_batch_file_cannot_run_something_else() {
+    let daemon = TestDaemon::start();
+    let (tool, hit) = (daemon.dir.join("tool.cmd"), daemon.dir.join("hit.txt"));
+    std::fs::write(&tool, "@echo got %1\r\n@ping -n 30 127.0.0.1 >nul\r\n").unwrap();
+    let mut client = daemon.client();
+    let evil = format!("a&echo x>{}", hit.display());
+    for (argument, shown) in [("plain", "got plain"), (evil.as_str(), "batch file")] {
+        let command = vec![tool.to_string_lossy().into_owned(), argument.to_string()];
+        let folder = daemon.dir.join(shown);
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.to_string_lossy().into_owned();
+        let pane = ok(&mut client, Request::OpenFolder { path, command }).unwrap()["pane"].as_u64().unwrap() as Id;
+        ok(&mut client, Request::Attach { pane });
+        read_until(&mut client, pane, shown.as_bytes(), WAIT);
+    }
+    assert!(!hit.exists());
+}

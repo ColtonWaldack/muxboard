@@ -57,7 +57,16 @@ fn name(data_dir: &Path) -> io::Result<Name<'static>> {
 
 /// Opens a connection to the daemon, with no handshake.
 pub fn connect_stream(data_dir: &Path) -> io::Result<Stream> {
-    Stream::connect(name(data_dir)?)
+    let stream = Stream::connect(name(data_dir)?)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        let Stream::NamedPipe(pipe) = &stream;
+        if !crate::peer::is_ours(pipe.as_handle())? {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "another account on this computer has taken muxboard's pipe"));
+        }
+    }
+    Ok(stream)
 }
 
 /// Creates the daemon's socket, reachable only by the current user.

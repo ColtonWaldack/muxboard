@@ -6,6 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { defaults } from "../src/keymap.ts";
 import { app, sleep, startBrowser, startVite, until } from "./browser.mjs";
 
 export const windows = process.platform === "win32";
@@ -25,6 +26,14 @@ process.on("exit", () => daemon.kill());
 const slot = Number(process.argv[2] ?? 0);
 const [vite, browser] = await Promise.all([startVite(1440 + slot, { MB_LIVE_DIR: data }), startBrowser(9440 + slot)]);
 export const page = browser;
+if (process.platform === "darwin") {
+  // The gates press the keys of Windows. On a Mac the same actions have others.
+  const [there, here] = [defaults("windows"), defaults("macos")];
+  const same = { "ctrl+shift+c": "cmd+c", "ctrl+v": "cmd+v" };
+  for (const [action, chord] of Object.entries(there)) if (chord && here[action]) same[chord] = here[action];
+  const press = page.press;
+  page.press = (chord, commands) => press(same[chord] ?? chord, commands);
+}
 /** The interface connected to the daemon. */
 export const url = `${vite.url}?live`;
 

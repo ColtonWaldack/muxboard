@@ -9,6 +9,7 @@ use muxboard_core::project::{self, LayoutStep, Project, FILE};
 use muxboard_core::protocol::Request;
 use muxboard_core::shellint::wsl_folder;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 
@@ -50,19 +51,16 @@ fn find_project(folder: &str) -> Result<Option<Found>, String> {
 
 /// Reads the branches of folders, one after the other, on a thread of its own.
 // One thread for all, so a WSL distribution that is starting holds up the others.
-pub fn follow_branches(events: Sender<Msg>) -> Sender<String> {
-    let (ask, asked) = mpsc::channel::<String>();
+pub fn follow_branches(events: Sender<Msg>) -> Sender<Vec<String>> {
+    let (ask, asked) = mpsc::channel::<Vec<String>>();
     std::thread::spawn(move || {
-        while let Ok(folder) = asked.recv() {
-            let mut folders = vec![folder];
-            folders.extend(asked.try_iter());
-            folders.sort();
-            folders.dedup();
+        for folders in asked {
             for folder in folders {
                 let found = gitx::checkout(&folder);
-                if events.send(Msg::Then(Box::new(move |daemon| daemon.looked_up(&folder, found)))).is_err() {
-                    return;
-                }
+                let _ = events.send(Msg::Then(Box::new(move |daemon| daemon.looked_up(&folder, found))));
+            }
+            if events.send(Msg::Then(Box::new(Daemon::look_on))).is_err() {
+                return;
             }
         }
     });
@@ -94,19 +92,36 @@ impl Daemon {
     // ---------- branches ----------
 
     /// Has the branches of a pane's folder and of its workspace's folder read again.
-    pub fn look_at(&self, pane: Id) {
-        let workspace = self.model.locate(pane).and_then(|(workspace, _)| self.workspace(workspace).ok());
-        for folder in [self.model.panes.get(&pane).map(|p| &p.cwd), workspace.map(|w| &w.folder)] {
-            let _ = folder.map(|folder| self.lookups.send(folder.clone()));
+    pub fn look_at(&mut self, pane: Id) {
+        self.to_look_at.insert(pane);
+        if !self.looking {
+            self.look_on();
+        }
+    }
+
+    /// Goes on with the panes that asked in the meantime.
+    fn look_on(&mut self) {
+        let folders_of = |pane: Id| {
+            let workspace = self.model.locate(pane).and_then(|(workspace, _)| self.workspace(workspace).ok());
+            [self.model.panes.get(&pane).map(|p| p.cwd.clone()), workspace.map(|w| w.folder.clone())]
+        };
+        let folders: BTreeSet<String> = self.to_look_at.iter().flat_map(|pane| folders_of(*pane)).flatten().collect();
+        self.to_look_at.clear();
+        self.read_branches(folders.into_iter().collect());
+    }
+
+    fn read_branches(&mut self, folders: Vec<String>) {
+        self.looking = !folders.is_empty();
+        if self.looking {
+            let _ = self.lookups.send(folders);
         }
     }
 
     /// Reads the branches of all workspaces, for the start. Folders inside WSL keep the branch
     /// they had, because looking would start the distribution.
-    pub fn look_at_all(&self) {
-        for workspace in self.model.workspaces.iter().filter(|w| wsl_folder(&w.folder).is_none()) {
-            let _ = self.lookups.send(workspace.folder.clone());
-        }
+    pub fn look_at_all(&mut self) {
+        let folders = self.model.workspaces.iter().map(|w| w.folder.clone());
+        self.read_branches(folders.filter(|folder| wsl_folder(folder).is_none()).collect());
     }
 
     /// Takes in which checkout a folder is in, wherever that folder is used.

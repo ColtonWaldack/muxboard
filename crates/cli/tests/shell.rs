@@ -31,8 +31,9 @@ fn running(model: &Model, pane: Id) -> Option<&str> {
 fn follows_folder_and_command(client: &mut Client, pane: Id, folder: &Path, cd: &str, wait: &str) {
     ok(client, Request::Subscribe);
     type_into(client, pane, &enter(cd));
-    let wanted = folder.to_string_lossy().to_lowercase();
-    model_where(client, |m| m.panes[&pane].cwd.to_lowercase() == wanted);
+    // Shells may spell a folder in another way, such as without the short names of Windows.
+    let wanted = folder.canonicalize().unwrap();
+    model_where(client, |m| Path::new(&m.panes[&pane].cwd).canonicalize().is_ok_and(|cwd| cwd == wanted));
     type_into(client, pane, &enter(wait));
     model_where(client, |m| running(m, pane) == Some(wait));
     model_where(client, |m| running(m, pane).is_none());

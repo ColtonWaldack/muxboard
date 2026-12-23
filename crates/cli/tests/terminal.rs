@@ -139,9 +139,9 @@ fn restarting_an_exited_pane_gives_a_working_shell_again() {
     model_where(&mut client, |m| m.panes[&pane].exit_code.is_some());
 
     ok(&mut client, Request::RestartPane { pane });
-    let model = model_where(&mut client, |m| m.panes[&pane].exit_code.is_none());
-    assert_eq!(model.panes[&pane].exit_code, None);
     wait_ready(&mut client, pane);
+    ok(&mut client, Request::Subscribe); // For a snapshot from now on, as the others went by.
+    model_where(&mut client, |m| m.panes[&pane].exit_code.is_none());
     type_into(&mut client, pane, &echo_joined("mark", "er-6"));
     read_until(&mut client, pane, b"marker-6", WAIT);
 }

@@ -36,13 +36,22 @@ export function findLinks(text: string): Link[] {
 }
 
 /**
+ * Pasted text without the control characters that a terminal takes for keys. One of them ends the
+ * paste, and what follows would then run as if it was typed.
+ */
+export function cleanPaste(text: string): string {
+  return text.replace(/[^\P{Cc}\t\r\n]/gu, "");
+}
+
+/**
  * A path as it has to be typed in a pane whose folder is `cwd`. Null for one with control
  * characters, which could run something.
  */
 export function quotePath(path: string, windows: boolean, cwd: string): string | null {
   if (/\p{Cc}/u.test(path)) return null;
   if (windows && !/^\\\\wsl\.localhost\\/i.test(cwd)) {
-    return /[$`]/.test(path) ? `'${path.replaceAll("'", "''")}'` : `"${path}"`;
+    // PowerShell also takes the curly ones for quotes.
+    return /[$`\u2018-\u201f]/.test(path) ? `'${path.replace(/['\u2018-\u201b]/g, "$&$&")}'` : `"${path}"`;
   }
   const inside = path
     .replace(/^\\\\wsl\.localhost\\[^\\]+/i, "")
