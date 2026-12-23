@@ -5,22 +5,25 @@ mod clients;
 mod ptys;
 mod store;
 
+use muxboard_core::attention::Attention;
 use muxboard_core::ipc::{self, Client};
 use muxboard_core::model::{Id, Model};
 use muxboard_core::paths;
 use muxboard_core::protocol::{Envelope, Frame, Request, ServerMsg, PROTOCOL_VERSION};
+use muxboard_core::scanner::{clean_text, Scanner, Signal};
 use ptys::{Pty, Ring, CURSOR_REPORT, REPLAY_BYTES};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long a daemon with nothing to do waits for its first client before giving up.
 const STARTUP_GRACE: Duration = Duration::from_secs(30);
 /// Model snapshots go out at most this often.
 const PUSH_INTERVAL: Duration = Duration::from_millis(16);
+const MAX_STATUSES: usize = 20;
 const IDLE_TICK: Duration = Duration::from_millis(250);
 /// How long the daemon may take to close its terminals' consoles before it exits anyway.
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
@@ -42,11 +45,13 @@ struct ClientState {
     attached: HashSet<Id>,
 }
 
-/// What the daemon keeps for a pane beyond the model: its replay buffer and, while the
-/// process is alive, its pty.
+/// What the daemon keeps for a pane beyond the model: its replay buffer, what its output and
+/// its agent have said, and, while the process is alive, its pty.
 struct PaneRt {
     ring: Ring,
     pty: Option<Pty>,
+    scanner: Scanner,
+    attention: Attention,
 }
 
 struct Daemon {
@@ -56,6 +61,8 @@ struct Daemon {
     model: Model,
     panes: HashMap<Id, PaneRt>,
     clients: HashMap<u64, ClientState>,
+    /// The pane with the keyboard and the client that said so. None when no window has it.
+    focus: Option<(u64, Id)>,
     events: Sender<Msg>,
     started: Instant,
     had_client: bool,
@@ -88,6 +95,7 @@ pub fn run() -> io::Result<()> {
         model,
         panes: HashMap::new(),
         clients: HashMap::new(),
+        focus: None,
         events,
         started: Instant::now(),
         had_client: false,
@@ -124,6 +132,11 @@ fn home_dir() -> PathBuf {
 /// else the home folder.
 fn start_dir(cwd: &str, workspace_folder: &str) -> PathBuf {
     [cwd, workspace_folder].into_iter().map(PathBuf::from).find(|dir| dir.is_dir()).unwrap_or_else(home_dir)
+}
+
+/// Unix time in milliseconds.
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -171,9 +184,7 @@ impl Daemon {
                 let state = ClientState { out, hello: false, subscribed: false, attached: HashSet::new() };
                 self.clients.insert(client, state);
             }
-            Msg::Gone { client } => {
-                self.clients.remove(&client);
-            }
+            Msg::Gone { client } => self.drop_client(client),
             Msg::Frame { client, frame } => match frame {
                 Frame::Control(_) => match frame.parse::<Envelope>() {
                     // The client closes its end once it reads this, which arrives here as `Gone`.
@@ -188,8 +199,8 @@ impl Daemon {
                 },
                 Frame::Input { pane, data } => {
                     let allowed = self.clients.get(&client).is_some_and(|c| c.hello);
-                    if let Some(pty) = self.panes.get(&pane).and_then(|p| p.pty.as_ref()).filter(|_| allowed) {
-                        pty.write(data);
+                    if allowed {
+                        self.type_into(pane, data);
                     }
                 }
                 Frame::Output { .. } | Frame::Replay { .. } => {}
@@ -198,10 +209,13 @@ impl Daemon {
             Msg::Exited { pane, code } => {
                 if let Some(rt) = self.panes.get_mut(&pane) {
                     rt.pty = None;
+                    rt.attention = Attention::default();
                 }
-                if let Some(pane) = self.model.panes.get_mut(&pane) {
-                    pane.exit_code = Some(code);
-                    self.touch();
+                if let Some(model) = self.model.panes.get_mut(&pane) {
+                    model.exit_code = Some(code);
+                    model.running = None;
+                    self.refresh(pane);
+                    self.model_dirty = true;
                 }
             }
         }
@@ -309,12 +323,91 @@ impl Daemon {
                 }
                 Ok(None)
             }
-            Request::Focus { pane, .. } => {
+            Request::Focus { pane, window_focused } => {
                 if pane.is_some_and(|pane| self.model.focus(pane)) {
                     self.touch();
                 }
+                self.set_focus(pane.filter(|_| window_focused).map(|pane| (client, pane)));
                 Ok(None)
             }
+            Request::Notify { pane, kind, text } => {
+                let focused = self.is_focused(pane);
+                self.attention(pane)?.notify(kind, &text, focused, now());
+                self.refresh(pane);
+                Ok(None)
+            }
+            Request::Hook { pane, event } => {
+                let focused = self.is_focused(pane);
+                self.attention(pane)?.agent(event, focused, now());
+                self.refresh(pane);
+                Ok(None)
+            }
+            Request::StatusSet { workspace, key, text } => {
+                let statuses = self.statuses(workspace)?;
+                if statuses.len() >= MAX_STATUSES && !statuses.contains_key(&key) {
+                    return Err(format!("a workspace holds at most {MAX_STATUSES} status texts"));
+                }
+                statuses.insert(key, clean_text(&text));
+                self.model_dirty = true;
+                Ok(None)
+            }
+            Request::StatusClear { workspace, key } => {
+                self.statuses(workspace)?.remove(&key);
+                self.model_dirty = true;
+                Ok(None)
+            }
+            Request::Send { pane, text } => {
+                if self.panes.get(&pane).ok_or("no such pane")?.pty.is_none() {
+                    return Err("nothing is running in that pane".into());
+                }
+                self.type_into(pane, text.into_bytes());
+                Ok(None)
+            }
+            Request::List => Ok(Some(serde_json::to_value(&self.model).map_err(|err| err.to_string())?)),
+        }
+    }
+
+    fn attention(&mut self, pane: Id) -> Result<&mut Attention, String> {
+        self.panes.get_mut(&pane).map(|rt| &mut rt.attention).ok_or_else(|| "no such pane".to_string())
+    }
+
+    fn statuses(&mut self, workspace: Id) -> Result<&mut BTreeMap<String, String>, String> {
+        let found = self.model.workspaces.iter_mut().find(|w| w.id == workspace);
+        found.map(|w| &mut w.statuses).ok_or_else(|| "no such workspace".to_string())
+    }
+
+    fn is_focused(&self, pane: Id) -> bool {
+        self.focus.is_some_and(|(_, focused)| focused == pane)
+    }
+
+    fn set_focus(&mut self, focus: Option<(u64, Id)>) {
+        let before = std::mem::replace(&mut self.focus, focus);
+        if let Some(rt) = focus.and_then(|(_, pane)| self.panes.get_mut(&pane)) {
+            rt.attention.seen();
+        }
+        for (_, pane) in [before, focus].into_iter().flatten() {
+            self.refresh(pane);
+        }
+    }
+
+    fn type_into(&mut self, pane: Id, data: Vec<u8>) {
+        let Some(rt) = self.panes.get_mut(&pane) else { return };
+        rt.attention.typed(&data);
+        if let Some(pty) = &rt.pty {
+            pty.write(data);
+        }
+        self.refresh(pane);
+    }
+
+    /// Brings a pane's state in the model up to date with its attention.
+    fn refresh(&mut self, pane: Id) {
+        let focused = self.is_focused(pane);
+        let (Some(rt), Some(model)) = (self.panes.get(&pane), self.model.panes.get_mut(&pane)) else { return };
+        let state = rt.attention.state(focused);
+        if model.state != state {
+            model.state = state;
+            // Not `touch`: this is never saved, so it is no reason to write the file.
+            self.model_dirty = true;
         }
     }
 
@@ -367,7 +460,9 @@ impl Daemon {
             Ok(pty) => (Some(pty), None),
             Err(why) => (None, Some(format!("muxboard: {why}\r\n"))),
         };
-        self.panes.insert(pane, PaneRt { ring, pty });
+        spec.running = None;
+        self.panes.insert(pane, PaneRt { ring, pty, scanner: Scanner::default(), attention: Attention::default() });
+        self.refresh(pane);
         if let Some(text) = failure {
             self.output(pane, text.into_bytes());
         }
@@ -377,6 +472,11 @@ impl Daemon {
     fn output(&mut self, pane: Id, data: Vec<u8>) {
         let Some(rt) = self.panes.get_mut(&pane) else { return };
         rt.ring.push(&data);
+        let signals = rt.scanner.feed(&data);
+        if !signals.is_empty() {
+            self.heard(pane, signals);
+        }
+        let Some(rt) = self.panes.get(&pane) else { return };
         let watchers: Vec<u64> =
             self.clients.iter().filter(|(_, c)| c.attached.contains(&pane)).map(|(id, _)| *id).collect();
         if watchers.is_empty() {
@@ -390,6 +490,35 @@ impl Daemon {
         for client in watchers {
             self.send(client, Frame::Output { pane, data: data.clone() });
         }
+    }
+
+    /// Acts on what a pane's output said.
+    fn heard(&mut self, pane: Id, signals: Vec<Signal>) {
+        let focused = self.is_focused(pane);
+        let (Some(rt), Some(model)) = (self.panes.get_mut(&pane), self.model.panes.get_mut(&pane)) else { return };
+        let (cwd, running) = (model.cwd.clone(), model.running.clone());
+        for signal in signals {
+            match signal {
+                Signal::Notify { title, body } => {
+                    let text = if body.is_empty() { title } else { body };
+                    rt.attention.in_band(&text, focused, now());
+                }
+                Signal::Bell => rt.attention.in_band("", focused, now()),
+                Signal::Cwd(folder) => model.cwd = folder,
+                Signal::CommandStart { name } => model.running = Some(name),
+                Signal::CommandEnd { .. } => {
+                    model.running = None;
+                    rt.attention.agent_gone();
+                }
+            }
+        }
+        let (moved, changed) = (model.cwd != cwd, model.running != running);
+        if moved {
+            self.touch();
+        } else if changed {
+            self.model_dirty = true;
+        }
+        self.refresh(pane);
     }
 
     fn model_frame(&self) -> Frame {
@@ -424,6 +553,9 @@ impl Daemon {
 
     fn drop_client(&mut self, client: u64) {
         self.clients.remove(&client);
+        if self.focus.is_some_and(|(focused_by, _)| focused_by == client) {
+            self.set_focus(None);
+        }
     }
 }
 

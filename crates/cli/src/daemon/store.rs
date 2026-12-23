@@ -32,7 +32,8 @@ fn set_aside(dir: &Path, why: &str) -> (Model, Option<String>) {
     (Model::default(), Some(notice))
 }
 
-/// Clears what was only true while the old processes were alive.
+/// Clears what is only true while the processes are alive. It includes what agents have said,
+/// which must never reach the disk.
 fn forget_live_state(model: &mut Model) {
     for pane in model.panes.values_mut() {
         pane.state = PaneState::Idle;
@@ -47,8 +48,10 @@ fn forget_live_state(model: &mut Model) {
 /// Saves the model by writing a temporary file and renaming it over the old one, so a crash
 /// mid-write never leaves a half-written state file.
 pub fn save(dir: &Path, model: &Model) -> io::Result<()> {
+    let mut layout = model.clone();
+    forget_live_state(&mut layout);
     let temp = dir.join(TEMP);
-    std::fs::write(&temp, serde_json::to_vec(model)?)?;
+    std::fs::write(&temp, serde_json::to_vec(&layout)?)?;
     std::fs::rename(temp, dir.join(FILE))
 }
 

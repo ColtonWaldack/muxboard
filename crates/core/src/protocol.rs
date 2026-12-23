@@ -3,12 +3,13 @@
 //! Frame: u32 little-endian payload length, one kind byte, payload.
 //! Control payloads are JSON. Output, input and replay payloads are a u32 pane id then raw bytes.
 
-use crate::model::{Dir, Id, Model};
+use crate::attention::AgentEvent;
+use crate::model::{Dir, Id, Model, NeedKind};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 
 const KIND_CONTROL: u8 = 1;
@@ -133,6 +134,17 @@ pub enum Request {
         pane: Option<Id>,
         window_focused: bool,
     },
+    /// Marks a pane as needing the user.
+    Notify { pane: Id, kind: NeedKind, text: String },
+    /// Something an agent's hook reported.
+    Hook { pane: Id, event: AgentEvent },
+    /// Shows a short text on a workspace's row, under a key of the caller's choice.
+    StatusSet { workspace: Id, key: String, text: String },
+    StatusClear { workspace: Id, key: String },
+    /// Types text into a pane.
+    Send { pane: Id, text: String },
+    /// Replies with the whole model.
+    List,
 }
 
 /// A request plus the id its reply will echo.

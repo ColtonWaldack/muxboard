@@ -1,10 +1,11 @@
 mod common;
 
-use common::{attach_ready, attached_shell, open_shell, read_until, wait_ready, TestDaemon};
-use muxboard_core::ipc::Client;
-use muxboard_core::model::{Dir, Id, Model};
-use muxboard_core::protocol::{Frame, Request, ServerMsg};
-use std::time::{Duration, Instant};
+use common::{
+    attach_ready, attached_shell, model_where, next_model, ok, open_shell, read_until, type_into, wait_ready, TestDaemon,
+};
+use muxboard_core::model::{Dir, Id};
+use muxboard_core::protocol::Request;
+use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -20,36 +21,6 @@ fn echo_joined(a: &str, b: &str) -> String {
 
 fn enter(line: &str) -> String {
     format!("{line}{}", if cfg!(windows) { "\r" } else { "\n" })
-}
-
-fn type_into(client: &mut Client, pane: Id, text: &str) {
-    client.send(&Frame::Input { pane, data: text.as_bytes().to_vec() }).unwrap();
-}
-
-fn ok(client: &mut Client, request: Request) -> Option<serde_json::Value> {
-    client.request(request).expect("send").expect("the daemon accepted the request")
-}
-
-/// The next model snapshot, skipping terminal output.
-fn next_model(client: &mut Client) -> Model {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        assert!(!left.is_zero(), "timed out waiting for a model snapshot");
-        if let Some(ServerMsg::Model { model }) = client.recv(left).and_then(|f| f.parse()) {
-            return model;
-        }
-    }
-}
-
-/// Keeps reading snapshots until one satisfies `done`.
-fn model_where(client: &mut Client, done: impl Fn(&Model) -> bool) -> Model {
-    loop {
-        let model = next_model(client);
-        if done(&model) {
-            return model;
-        }
-    }
 }
 
 #[test]

@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 
 use muxboard_core::ipc::Client;
-use muxboard_core::model::Id;
-use muxboard_core::protocol::{Frame, Request};
+use muxboard_core::model::{Id, Model};
+use muxboard_core::protocol::{Frame, Request, ServerMsg};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -182,4 +182,34 @@ pub fn open_shell(client: &mut Client, dir: &Path) -> Id {
     let request = Request::OpenFolder { path: dir.to_string_lossy().into_owned(), command: plain_shell() };
     let data = client.request(request).expect("send").expect("open folder").expect("reply data");
     data["pane"].as_u64().expect("pane id") as Id
+}
+
+pub fn type_into(client: &mut Client, pane: Id, text: &str) {
+    client.send(&Frame::Input { pane, data: text.as_bytes().to_vec() }).unwrap();
+}
+
+pub fn ok(client: &mut Client, request: Request) -> Option<serde_json::Value> {
+    client.request(request).expect("send").expect("the daemon accepted the request")
+}
+
+/// The next model snapshot, skipping terminal output.
+pub fn next_model(client: &mut Client) -> Model {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out waiting for a model snapshot");
+        if let Some(ServerMsg::Model { model }) = client.recv(left).and_then(|f| f.parse()) {
+            return model;
+        }
+    }
+}
+
+/// Keeps reading snapshots until one satisfies `done`.
+pub fn model_where(client: &mut Client, done: impl Fn(&Model) -> bool) -> Model {
+    loop {
+        let model = next_model(client);
+        if done(&model) {
+            return model;
+        }
+    }
 }

@@ -1,7 +1,9 @@
 //! Shared logic for the muxboard daemon, CLI and app.
 
+pub mod attention;
 pub mod config;
 pub mod ipc;
 pub mod model;
 pub mod paths;
 pub mod protocol;
+pub mod scanner;
