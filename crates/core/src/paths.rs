@@ -38,6 +38,18 @@ pub fn socket_path(data_dir: &Path) -> PathBuf {
     data_dir.join("daemon.sock")
 }
 
+/// Whether two spellings name the same folder. Compares text only, so it does not follow links.
+pub fn same_path(a: &str, b: &str) -> bool {
+    let plain = |path: &str| {
+        if cfg!(windows) {
+            path.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+        } else {
+            path.trim_end_matches('/').to_string()
+        }
+    };
+    plain(a) == plain(b)
+}
+
 /// FNV-1a, 64 bit. Written out because the standard hasher is not stable between Rust versions,
 /// and the app and the daemon must agree on the pipe name.
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -83,6 +95,15 @@ mod tests {
     fn the_macos_default_is_under_application_support() {
         let dir = resolve_data_dir(None, None, os("/Users/x"));
         assert_eq!(dir, PathBuf::from("/Users/x/Library/Application Support/muxboard"));
+    }
+
+    #[test]
+    fn paths_are_compared_the_way_the_system_does() {
+        assert!(same_path("/code/app", "/code/app/"));
+        assert!(!same_path("/code/app", "/code/app2"));
+        assert!(same_path("/", "/"));
+        assert_eq!(same_path(r"C:\Code\App", "c:/code/app/"), cfg!(windows));
+        assert_eq!(same_path("/code/app", "/code/APP"), cfg!(windows));
     }
 
     #[test]

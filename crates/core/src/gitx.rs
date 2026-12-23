@@ -1,0 +1,584 @@
+//! What muxboard needs to know about git repos and do with their worktrees.
+//!
+//! Reading a branch happens at every prompt, so it reads git's files instead of starting git.
+//! Everything else runs the `git` on PATH, or for a folder inside WSL the one in there.
+//! All of it can block, for seconds with a folder inside WSL that is not running yet.
+
+use crate::paths::same_path;
+use crate::shellint::wsl_folder;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long programs may take to leave a worktree that is being removed.
+const IN_USE_LIMIT: Duration = Duration::from_secs(5);
+
+/// The checkout a folder is in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Checkout {
+    /// The folder that holds `.git`.
+    pub top: String,
+    /// The same for the repo's main checkout. Every worktree of a repo has the same one.
+    pub root: String,
+    /// The branch, or the short commit hash when none is checked out.
+    pub branch: Option<String>,
+    /// Whether this is a worktree beside the main checkout.
+    pub linked: bool,
+}
+
+/// Finds the checkout that `folder` is in. None when it is not in one.
+pub fn checkout(folder: &str) -> Option<Checkout> {
+    let mut top = plain(Path::new(folder));
+    while !top.join(".git").exists() {
+        if !top.pop() {
+            return None;
+        }
+    }
+    let beside = top.to_string_lossy().into_owned();
+    // In a worktree or a submodule .git is a file that says where the real one is.
+    let git_dir = match std::fs::read_to_string(top.join(".git")) {
+        Ok(link) => plain(&top.join(native(link.strip_prefix("gitdir:")?.trim(), &beside))),
+        Err(_) => top.join(".git"),
+    };
+    let common = std::fs::read_to_string(git_dir.join("commondir")).ok();
+    let linked = common.is_some();
+    let root = match common {
+        None => top.clone(),
+        Some(common) => {
+            let common = plain(&git_dir.join(native(common.trim(), &beside)));
+            // The worktrees of a bare repo have no main checkout, so the repo itself stands for it.
+            if common.ends_with(".git") { common.parent()?.to_path_buf() } else { common }
+        }
+    };
+    // Git writes real paths, so one reached through a link would look like another repo.
+    let root = if cfg!(unix) { root.canonicalize().unwrap_or(root) } else { root };
+    let branch = std::fs::read_to_string(git_dir.join("HEAD")).ok().and_then(|head| branch_in(&head));
+    Some(Checkout { top: beside, root: root.to_string_lossy().into_owned(), branch, linked })
+}
+
+/// The branch in the text of a HEAD file.
+fn branch_in(head: &str) -> Option<String> {
+    let head = head.trim();
+    match head.strip_prefix("ref: ") {
+        // Repos in the reftable format keep this placeholder here and show no branch.
+        Some("refs/heads/.invalid") => None,
+        Some(name) => Some(name.strip_prefix("refs/heads/").unwrap_or(name).to_string()),
+        None => head.get(..7).map(str::to_string),
+    }
+}
+
+/// The other checkouts of the repo that `at` belongs to, main one included.
+pub fn other_checkouts(at: &Checkout) -> Result<Vec<Checkout>, String> {
+    let list = git(&at.top, &["worktree", "list", "--porcelain"])?;
+    let real = |path: &str| Path::new(path).canonicalize().ok();
+    let found = list.lines().filter_map(|line| line.strip_prefix("worktree ")).filter_map(|path| {
+        let path = native(path, &at.top).to_string_lossy().into_owned();
+        // The list also has bare repos and worktrees whose folder is gone. Those are not found,
+        // or something around them is.
+        checkout(&path).filter(|found| same_path(&found.top, &path))
+    });
+    Ok(found.filter(|other| !same_path(&other.top, &at.top) && real(&other.top) != real(&at.top)).collect())
+}
+
+/// Local and remote branches, the most recently used first.
+pub fn branches(root: &str) -> Result<Vec<String>, String> {
+    let refs = git(root, &["for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/heads", "refs/remotes"])?;
+    let short = |name: &str| {
+        let name = name.strip_prefix("refs/heads/").or_else(|| name.strip_prefix("refs/remotes/"))?;
+        (!name.ends_with("/HEAD")).then(|| name.to_string())
+    };
+    Ok(refs.lines().filter_map(short).collect())
+}
+
+/// Adds a worktree beside the repo and returns its folder. An existing branch, here or on a
+/// remote, is checked out. Any other name becomes a new branch from `base`.
+pub fn add_worktree(root: &str, branch: &str, base: &str) -> Result<String, String> {
+    // This also understands names like @{-1}, which would then not be what the branch is called.
+    if git(root, &["check-ref-format", "--branch", branch])? != branch {
+        return Err(format!("'{branch}' is not a valid branch name"));
+    }
+    let parent = format!("{root}.worktrees");
+    let taken = |name: &String| Path::new(&parent).join(name).exists();
+    let name = slug(branch);
+    let numbered = (2..).map(|n| format!("{name}-{n}"));
+    let name = std::iter::once(name.clone()).chain(numbered).find(|name| !taken(name)).unwrap_or(name);
+    let folder = Path::new(&parent).join(name).to_string_lossy().into_owned();
+    let there = inside(&folder);
+
+    let known = branches(root)?.iter().any(|known| {
+        known == branch || known.split_once('/').is_some_and(|(_remote, name)| name == branch)
+    });
+    if known {
+        git(root, &["worktree", "add", &there, branch])?;
+    } else {
+        let commit = format!("{base}^{{commit}}");
+        let start = git(root, &["rev-parse", "--verify", "--quiet", "--end-of-options", &commit])
+            .map_err(|_| format!("There is no branch or commit called '{base}'"))?;
+        // From the commit rather than the name, or the new branch would push to its base.
+        git(root, &["worktree", "add", "--no-track", "-b", branch, &there, &start])?;
+    }
+    Ok(folder)
+}
+
+/// Why removing a worktree would lose work, or None when it would not.
+pub fn unsaved_work(top: &str) -> Result<Option<String>, String> {
+    if !Path::new(top).exists() {
+        return Ok(None);
+    }
+    match git(top, &["status", "--porcelain"])?.lines().count() {
+        0 => {}
+        1 => return Ok(Some("1 file has changes that are not committed.".into())),
+        n => return Ok(Some(format!("{n} files have changes that are not committed."))),
+    }
+    let detached = git(top, &["symbolic-ref", "--quiet", "HEAD"]).is_err();
+    if detached && git(top, &["for-each-ref", "--count=1", "--contains", "HEAD"])?.is_empty() {
+        return Ok(Some("It has commits that are on no branch.".into()));
+    }
+    Ok(None)
+}
+
+/// Removes a worktree and its folder. The branch stays.
+pub fn remove_worktree(root: &str, top: &str, force: bool) -> Result<(), String> {
+    if cfg!(windows) && wsl_folder(top).is_none() {
+        wait_until_free(Path::new(top))?;
+    }
+    let there = inside(top);
+    let args: &[&str] = if force { &["worktree", "remove", "--force", &there] } else { &["worktree", "remove", &there] };
+    git(root, args)?;
+    if let Some(parent) = Path::new(top).parent().filter(|parent| parent.to_string_lossy().ends_with(".worktrees")) {
+        let _ = std::fs::remove_dir(parent); // Only works when it is empty.
+    }
+    Ok(())
+}
+
+/// Waits until no program holds a folder. Windows refuses to delete one that a program is in,
+/// and git would by then have deleted everything around it. Renaming is refused just the same.
+fn wait_until_free(folder: &Path) -> Result<(), String> {
+    let aside = PathBuf::from(format!("{}.removing", folder.to_string_lossy()));
+    let deadline = Instant::now() + IN_USE_LIMIT;
+    while folder.exists() {
+        if std::fs::rename(folder, &aside).is_ok() {
+            while let Err(err) = std::fs::rename(&aside, folder) {
+                if Instant::now() > deadline + IN_USE_LIMIT {
+                    return Err(format!("The folder is now called {} and could not be renamed back: {err}", aside.display()));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            break;
+        }
+        if Instant::now() > deadline {
+            return Err(format!("The folder is still in use by a program: {}", folder.display()));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+/// The folder name for a branch's worktree.
+pub fn slug(branch: &str) -> String {
+    let safe = |c: char| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' };
+    let mut name: String = branch.chars().take(80).map(safe).collect();
+    while name.contains("--") {
+        name = name.replace("--", "-");
+    }
+    let name = name.trim_matches(['-', '.']);
+    let stem = name.split('.').next().unwrap_or_default().to_ascii_lowercase();
+    let device = ["con", "prn", "aux", "nul"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.ends_with(|c: char| c.is_ascii_digit()));
+    match name {
+        "" => "worktree".into(),
+        name if device => format!("{name}-"),
+        name => name.into(),
+    }
+}
+
+/// A path without `..`, trailing separators or, on Windows, forward slashes.
+fn plain(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => drop(plain.pop()),
+            Component::CurDir => {}
+            part => plain.push(part),
+        }
+    }
+    plain
+}
+
+/// A path that git wrote, as this system writes it. Git inside WSL writes Linux paths.
+fn native(path: &str, beside: &str) -> PathBuf {
+    if !cfg!(windows) {
+        return PathBuf::from(path);
+    }
+    let backslashes = path.replace('/', "\\");
+    let mounted = path.strip_prefix("/mnt/").map(|rest| rest.split_once('/').unwrap_or((rest, "")));
+    if let Some((drive, rest)) = mounted.filter(|(drive, _)| drive.len() == 1) {
+        return PathBuf::from(format!("{}:\\{}", drive.to_uppercase(), rest.replace('/', "\\")));
+    }
+    match wsl_folder(beside) {
+        Some((distribution, _)) if path.starts_with('/') => {
+            PathBuf::from(format!(r"\\wsl.localhost\{distribution}{backslashes}"))
+        }
+        _ => PathBuf::from(backslashes),
+    }
+}
+
+/// A path as the git that works on it writes it. The reverse of `native`.
+fn inside(path: &str) -> String {
+    wsl_folder(path).filter(|_| cfg!(windows)).map_or_else(|| path.to_string(), |(_, path)| path)
+}
+
+/// A program that does not open a console window on Windows.
+fn hidden(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// Runs git in a folder. Returns what it printed, or its complaint.
+fn git(folder: &str, args: &[&str]) -> Result<String, String> {
+    let mut command = match wsl_folder(folder).filter(|_| cfg!(windows)) {
+        Some((distribution, path)) => {
+            let mut wsl = hidden("wsl.exe");
+            wsl.env("WSL_UTF8", "1");
+            wsl.args(["-d", &distribution, "-e", "env", "GIT_TERMINAL_PROMPT=0", "git", "-C", &path]);
+            wsl
+        }
+        None => {
+            let mut git = hidden("git");
+            git.args(["-C", folder]);
+            git
+        }
+    };
+    // These would point git at another repo, if muxboard was started from one of its hooks.
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"] {
+        command.env_remove(name);
+    }
+    let output = command
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("git could not be started: {err}"))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string());
+    }
+    let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let complaint = |line: &str| line.strip_prefix("fatal: ").or(line.strip_prefix("error: ")).map(str::to_string);
+    let complaints: Vec<String> = said.lines().filter_map(complaint).collect();
+    Err(match (complaints.is_empty(), said.is_empty()) {
+        (false, _) => complaints.join("\n"),
+        (true, false) => said,
+        (true, true) => format!("git {} failed", args.first().unwrap_or(&"")),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A repo with one commit on `main`, in a folder of its own that goes away afterwards.
+    struct TempRepo {
+        dir: PathBuf,
+        root: String,
+    }
+
+    impl TempRepo {
+        fn new() -> TempRepo {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let name = format!("mb-git-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst));
+            let dir = std::env::temp_dir().canonicalize().unwrap().join(name);
+            // Windows spells a canonical path with a prefix that git does not understand.
+            let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));
+            let root = dir.join("my app");
+            std::fs::create_dir_all(&root).unwrap();
+            let repo = TempRepo { root: root.to_string_lossy().into_owned(), dir };
+            repo.git(&["init", "-q", "-b", "main"]);
+            repo.git(&["config", "user.name", "Test"]);
+            repo.git(&["config", "user.email", "test@example.invalid"]);
+            repo.git(&["config", "commit.gpgsign", "false"]);
+            std::fs::write(root.join("file.txt"), "one\n").unwrap();
+            repo.git(&["add", "."]);
+            repo.git(&["commit", "-q", "-m", "first"]);
+            repo
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            git(&self.root, args).unwrap()
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.dir.join(name).to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn branch(folder: &str) -> Option<String> {
+        checkout(folder).and_then(|found| found.branch)
+    }
+
+    #[test]
+    fn a_checkout_is_found_from_any_folder_inside_it() {
+        let repo = TempRepo::new();
+        let inner = Path::new(&repo.root).join("src").join("deep");
+        std::fs::create_dir_all(&inner).unwrap();
+        let (top, root) = (repo.root.clone(), repo.root.clone());
+        let want = Checkout { top, root, branch: Some("main".into()), linked: false };
+        assert_eq!(checkout(&repo.root), Some(want.clone()));
+        assert_eq!(checkout(&inner.to_string_lossy()), Some(want.clone()));
+        assert_eq!(checkout(&format!("{}/", repo.root)), Some(want));
+    }
+
+    #[test]
+    fn a_folder_outside_any_repo_has_no_checkout() {
+        let repo = TempRepo::new();
+        assert_eq!(checkout(&repo.dir.to_string_lossy()), None);
+        assert_eq!(checkout(&repo.path("missing")), None);
+        assert_eq!(checkout(""), None);
+    }
+
+    #[test]
+    fn a_branch_name_may_have_slashes_and_other_letters() {
+        let repo = TempRepo::new();
+        repo.git(&["switch", "-q", "-c", "feat/größe"]);
+        assert_eq!(branch(&repo.root).as_deref(), Some("feat/größe"));
+    }
+
+    #[test]
+    fn without_a_branch_the_short_hash_is_shown() {
+        let repo = TempRepo::new();
+        repo.git(&["checkout", "-q", "--detach"]);
+        let hash = repo.git(&["rev-parse", "HEAD"]);
+        assert_eq!(branch(&repo.root).as_deref(), Some(&hash[..7]));
+    }
+
+    #[test]
+    fn a_branch_without_commits_already_has_its_name() {
+        let repo = TempRepo::new();
+        repo.git(&["switch", "-q", "--orphan", "fresh"]);
+        assert_eq!(branch(&repo.root).as_deref(), Some("fresh"));
+    }
+
+    #[test]
+    fn a_worktree_knows_its_repo() {
+        let repo = TempRepo::new();
+        let folder = add_worktree(&repo.root, "fix", "main").unwrap();
+        let found = checkout(&folder).unwrap();
+        assert_eq!(found, Checkout { top: folder, root: repo.root.clone(), branch: Some("fix".into()), linked: true });
+    }
+
+    #[test]
+    fn a_worktree_with_relative_links_knows_its_repo() {
+        let repo = TempRepo::new();
+        let folder = add_worktree(&repo.root, "fix", "main").unwrap();
+        std::fs::write(Path::new(&folder).join(".git"), "gitdir: ../../my app/.git/worktrees/fix\n").unwrap();
+        assert_eq!(checkout(&folder).unwrap().root, repo.root);
+    }
+
+    #[test]
+    fn a_submodule_is_a_repo_of_its_own() {
+        let repo = TempRepo::new();
+        let library = TempRepo::new();
+        repo.git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &library.root, "lib"]);
+        let inside = Path::new(&repo.root).join("lib").to_string_lossy().into_owned();
+        let found = checkout(&inside).unwrap();
+        assert_eq!((found.top.clone(), found.root.clone()), (inside.clone(), inside));
+        assert!(!found.linked);
+    }
+
+    #[test]
+    fn the_worktrees_of_a_bare_repo_belong_together() {
+        let repo = TempRepo::new();
+        let bare = repo.path("bare.git");
+        repo.git(&["clone", "-q", "--bare", ".", &bare]);
+        let folder = add_worktree(&bare, "main", "main").unwrap();
+        let found = checkout(&folder).unwrap();
+        assert_eq!(found.root, bare);
+        assert_eq!(other_checkouts(&found).unwrap(), vec![], "the bare repo itself has nothing to open");
+    }
+
+    #[test]
+    fn paths_from_git_inside_wsl_are_translated() {
+        let beside = r"\\wsl.localhost\Ubuntu\home\x\app";
+        if cfg!(windows) {
+            let there = native("/home/x/app/.git/worktrees/fix", beside);
+            assert_eq!(there, PathBuf::from(r"\\wsl.localhost\Ubuntu\home\x\app\.git\worktrees\fix"));
+            let drive = native("/mnt/c/code/app/.git", r"C:\code\app.worktrees\fix");
+            assert_eq!(drive, PathBuf::from(r"C:\code\app\.git"));
+            assert_eq!(native("C:/code/app/.git", r"C:\code"), PathBuf::from(r"C:\code\app\.git"));
+        } else {
+            assert_eq!(native("/mnt/c/code", "/home/x"), PathBuf::from("/mnt/c/code"));
+        }
+    }
+
+    #[test]
+    fn a_folder_is_named_after_the_whole_branch() {
+        assert_eq!(slug("feat/receipt-ocr"), "feat-receipt-ocr");
+        assert_eq!(slug("fix_1.2"), "fix_1.2");
+        assert_eq!(slug("größe/日本"), "größe-日本");
+        assert_eq!(slug("a:b*c?\"<>|\\d"), "a-b-c-d");
+        assert_eq!(slug("release/v1."), "release-v1", "Windows drops a dot at the end");
+        assert_eq!(slug("con"), "con-", "a device name on Windows");
+        assert_eq!(slug("///"), "worktree");
+    }
+
+    #[test]
+    fn the_other_checkouts_are_listed_with_their_branches() {
+        let repo = TempRepo::new();
+        let fix = add_worktree(&repo.root, "fix", "main").unwrap();
+        let gone = add_worktree(&repo.root, "gone", "main").unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+        let main = checkout(&repo.root).unwrap();
+        let linked = checkout(&fix).unwrap();
+        assert_eq!(other_checkouts(&main).unwrap(), vec![linked.clone()], "without the one whose folder is gone");
+        assert_eq!(other_checkouts(&linked).unwrap(), vec![main]);
+    }
+
+    #[test]
+    fn a_new_branch_starts_at_its_base_and_follows_nothing() {
+        let repo = TempRepo::new();
+        let origin = TempRepo::new();
+        origin.git(&["switch", "-q", "-c", "next"]);
+        origin.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+        repo.git(&["remote", "add", "origin", &origin.root]);
+        repo.git(&["fetch", "-q", "origin"]);
+        let folder = add_worktree(&repo.root, "feat/ocr", "origin/next").unwrap();
+        assert_eq!(folder, repo.path(&format!("my app.worktrees{}feat-ocr", std::path::MAIN_SEPARATOR)));
+        assert_eq!(git(&folder, &["log", "-1", "--format=%s"]).unwrap(), "second");
+        assert!(git(&folder, &["rev-parse", "@{upstream}"]).is_err(), "a push must not go to the base");
+    }
+
+    #[test]
+    fn an_existing_branch_is_checked_out() {
+        let repo = TempRepo::new();
+        let origin = TempRepo::new();
+        origin.git(&["switch", "-q", "-c", "theirs"]);
+        origin.git(&["commit", "-q", "--allow-empty", "-m", "their work"]);
+        repo.git(&["remote", "add", "origin", &origin.root]);
+        repo.git(&["fetch", "-q", "origin"]);
+        repo.git(&["branch", "mine"]);
+        repo.git(&["commit", "-q", "--allow-empty", "-m", "later"]);
+
+        let mine = add_worktree(&repo.root, "mine", "main").unwrap();
+        assert_eq!(git(&mine, &["log", "-1", "--format=%s"]).unwrap(), "first", "not moved to the base");
+        let theirs = add_worktree(&repo.root, "theirs", "main").unwrap();
+        assert_eq!(git(&theirs, &["log", "-1", "--format=%s"]).unwrap(), "their work");
+        assert_eq!(git(&theirs, &["rev-parse", "--abbrev-ref", "@{upstream}"]).unwrap(), "origin/theirs");
+    }
+
+    #[test]
+    fn a_folder_that_is_taken_is_not_reused() {
+        let repo = TempRepo::new();
+        let first = add_worktree(&repo.root, "a/b", "main").unwrap();
+        let second = add_worktree(&repo.root, "a-b", "main").unwrap();
+        assert!(first.ends_with("a-b"));
+        assert!(second.ends_with("a-b-2"), "got {second}");
+    }
+
+    #[test]
+    fn names_that_git_would_refuse_or_take_for_options_are_refused() {
+        let repo = TempRepo::new();
+        for name in ["", "-b", "--force", "a b", "a..b", "@{-1}", "x.lock"] {
+            assert!(add_worktree(&repo.root, name, "main").is_err(), "{name:?} went through");
+        }
+        for base in ["", "--detach", "nothing-like-this"] {
+            let refused = add_worktree(&repo.root, "ok", base).unwrap_err();
+            assert!(refused.contains("no branch or commit"), "{base:?}: {refused}");
+        }
+        assert_eq!(branches(&repo.root).unwrap(), vec!["main"], "and nothing is left behind");
+        assert!(!Path::new(&repo.path("my app.worktrees")).exists());
+    }
+
+    #[test]
+    fn a_branch_that_is_open_elsewhere_is_refused_in_gits_words() {
+        let repo = TempRepo::new();
+        let refused = add_worktree(&repo.root, "main", "main").unwrap_err();
+        assert!(refused.contains("main") && !refused.starts_with("fatal"), "got {refused}");
+    }
+
+    #[test]
+    fn branches_come_with_the_newest_first_and_without_the_remotes_head() {
+        let repo = TempRepo::new();
+        let origin = TempRepo::new();
+        repo.git(&["remote", "add", "origin", &origin.root]);
+        repo.git(&["fetch", "-q", "origin"]);
+        repo.git(&["remote", "set-head", "origin", "main"]);
+        repo.git(&["switch", "-q", "-c", "newer"]);
+        repo.git(&["-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "x", "--date", "2031-01-01T00:00:00"]);
+        let list = branches(&repo.root).unwrap();
+        assert!(list.contains(&"newer".to_string()) && list.contains(&"origin/main".to_string()), "got {list:?}");
+        assert!(!list.iter().any(|name| name == "origin" || name.ends_with("HEAD")), "got {list:?}");
+    }
+
+    #[test]
+    fn removing_a_worktree_keeps_its_branch() {
+        let repo = TempRepo::new();
+        let folder = add_worktree(&repo.root, "fix", "main").unwrap();
+        assert_eq!(unsaved_work(&folder).unwrap(), None);
+        remove_worktree(&repo.root, &folder, false).unwrap();
+        assert!(!Path::new(&folder).exists());
+        assert!(!Path::new(&repo.path("my app.worktrees")).exists(), "nor an empty folder around it");
+        assert!(branches(&repo.root).unwrap().contains(&"fix".to_string()));
+    }
+
+    #[test]
+    fn a_worktree_with_unsaved_work_is_removed_only_by_force() {
+        let repo = TempRepo::new();
+        let folder = add_worktree(&repo.root, "fix", "main").unwrap();
+        std::fs::write(Path::new(&folder).join("new.txt"), "x").unwrap();
+        assert_eq!(unsaved_work(&folder).unwrap().as_deref(), Some("1 file has changes that are not committed."));
+        std::fs::write(Path::new(&folder).join("file.txt"), "changed").unwrap();
+        assert_eq!(unsaved_work(&folder).unwrap().as_deref(), Some("2 files have changes that are not committed."));
+        assert!(remove_worktree(&repo.root, &folder, false).is_err());
+        assert!(Path::new(&folder).join("new.txt").exists());
+        remove_worktree(&repo.root, &folder, true).unwrap();
+        assert!(!Path::new(&folder).exists());
+    }
+
+    #[test]
+    fn commits_on_no_branch_count_as_unsaved_work() {
+        let repo = TempRepo::new();
+        let folder = add_worktree(&repo.root, "fix", "main").unwrap();
+        git(&folder, &["checkout", "-q", "--detach"]).unwrap();
+        assert_eq!(unsaved_work(&folder).unwrap(), None, "the commit is still on a branch");
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", "loose"]).unwrap();
+        assert_eq!(unsaved_work(&folder).unwrap().as_deref(), Some("It has commits that are on no branch."));
+    }
+
+    #[test]
+    fn a_missing_folder_is_an_error_and_not_a_crash() {
+        assert!(git("/no/such/folder/muxboard", &["status"]).is_err());
+    }
+
+    /// On Windows a program whose folder is inside the worktree keeps it from being removed.
+    #[cfg(windows)]
+    #[test]
+    fn a_worktree_in_use_is_left_whole() {
+        let repo = TempRepo::new();
+        let folder = add_worktree(&repo.root, "fix", "main").unwrap();
+        let inner = Path::new(&folder).join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        let mut command = hidden("cmd.exe");
+        command.args(["/c", "pause"]).current_dir(&inner).stdin(Stdio::piped()).stdout(Stdio::null());
+        let mut program = command.spawn().unwrap();
+        let refused = remove_worktree(&repo.root, &folder, true).unwrap_err();
+        assert!(refused.contains("still in use"), "got {refused}");
+        assert!(Path::new(&folder).join("file.txt").exists());
+        assert!(checkout(&folder).is_some());
+        program.kill().unwrap();
+        program.wait().unwrap();
+        remove_worktree(&repo.root, &folder, true).unwrap();
+    }
+}

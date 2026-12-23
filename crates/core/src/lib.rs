@@ -2,6 +2,7 @@
 
 pub mod attention;
 pub mod config;
+pub mod gitx;
 pub mod ipc;
 pub mod model;
 pub mod paths;

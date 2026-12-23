@@ -1,6 +1,7 @@
 //! Workspaces, tabs, split trees and panes, and the operations on them.
 //! Pure data: no I/O, no processes.
 
+use crate::paths::same_path;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -177,18 +178,21 @@ impl Model {
     /// Opens `root` as a repo with one workspace, one tab and one pane.
     /// Returns the workspace id. Opening the same folder again returns the existing workspace.
     pub fn open_folder(&mut self, root: &str, command: Vec<String>) -> Id {
-        if let Some(existing) = self.workspaces.iter().find(|w| w.folder == root) {
+        if let Some(existing) = self.workspaces.iter().find(|w| same_path(&w.folder, root)) {
             return existing.id;
         }
-        let repo = match self.repos.iter().find(|r| r.root == root) {
-            Some(repo) => repo.id,
-            None => {
-                let id = self.id();
-                self.repos.push(Repo { id, root: root.to_string(), name: base_name(root) });
-                id
-            }
-        };
+        let repo = self.repo_at(root);
         self.add_workspace(repo, root, false, command).expect("the repo exists")
+    }
+
+    /// The repo at `root`, which is added if it is not there yet.
+    fn repo_at(&mut self, root: &str) -> Id {
+        if let Some(repo) = self.repos.iter().find(|r| same_path(&r.root, root)) {
+            return repo.id;
+        }
+        let id = self.id();
+        self.repos.push(Repo { id, root: root.to_string(), name: base_name(root) });
+        id
     }
 
     fn id(&mut self) -> Id {
@@ -264,6 +268,18 @@ impl Model {
         tab.layout.split_leaf(pane, dir, new);
         tab.focused_pane = new;
         Some(new)
+    }
+
+    /// Puts a workspace under the repo at `root`, which is added if it is not there yet.
+    pub fn set_repo(&mut self, workspace: Id, root: &str) {
+        if !self.workspaces.iter().any(|w| w.id == workspace) {
+            return;
+        }
+        let repo = self.repo_at(root);
+        for w in self.workspaces.iter_mut().filter(|w| w.id == workspace) {
+            w.repo = repo;
+        }
+        self.repos.retain(|r| self.workspaces.iter().any(|w| w.repo == r.id));
     }
 
     /// Removes a pane. An emptied tab is removed, then an emptied workspace, then an emptied repo.
@@ -477,6 +493,25 @@ mod tests {
         assert!(m.workspaces.is_empty());
         assert!(m.repos.is_empty());
         assert!(m.panes.is_empty());
+    }
+
+    #[test]
+    fn workspaces_of_one_repo_come_together_under_its_root() {
+        let mut m = Model::default();
+        let main = m.open_folder("/code/app", vec![]);
+        let fix = m.open_folder("/code/app.worktrees/fix", vec![]);
+        assert_eq!(m.repos.len(), 2);
+        m.set_repo(fix, "/code/app/");
+        assert_eq!(m.repos.len(), 1, "the one left without workspaces is gone");
+        assert_eq!(m.workspaces[1].repo, m.workspaces[0].repo);
+        let before = m.clone();
+        m.set_repo(main, "/code/app");
+        m.set_repo(999, "/code/other");
+        assert_eq!(m, before);
+
+        m.set_repo(fix, "/code/elsewhere");
+        let names: Vec<&str> = m.repos.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["app", "elsewhere"]);
     }
 
     #[test]
