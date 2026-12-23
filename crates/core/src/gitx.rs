@@ -80,14 +80,33 @@ pub fn other_checkouts(at: &Checkout) -> Result<Vec<Checkout>, String> {
     Ok(found.filter(|other| !same_path(&other.top, &at.top) && real(&other.top) != real(&at.top)).collect())
 }
 
-/// Local and remote branches, the most recently used first.
-pub fn branches(root: &str) -> Result<Vec<String>, String> {
+/// A repo's branches, the most recently used first.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Branches {
+    pub local: Vec<String>,
+    /// With the name of the remote in front, such as `origin/main`.
+    pub remote: Vec<String>,
+}
+
+impl Branches {
+    /// The local name for what someone typed, which may be that of a remote branch.
+    fn local_name<'n>(&self, name: &'n str) -> &'n str {
+        let remote = !self.local.iter().any(|local| local == name) && self.remote.iter().any(|remote| remote == name);
+        name.split_once('/').filter(|_| remote).map_or(name, |(_remote, name)| name)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        let on_remote = |remote: &String| remote.split_once('/').is_some_and(|(_remote, branch)| branch == name);
+        self.local.iter().any(|local| local == name) || self.remote.iter().any(on_remote)
+    }
+}
+
+pub fn branches(root: &str) -> Result<Branches, String> {
     let refs = git(root, &["for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/heads", "refs/remotes"])?;
-    let short = |name: &str| {
-        let name = name.strip_prefix("refs/heads/").or_else(|| name.strip_prefix("refs/remotes/"))?;
-        (!name.ends_with("/HEAD")).then(|| name.to_string())
-    };
-    Ok(refs.lines().filter_map(short).collect())
+    let under = |prefix: &str| refs.lines().filter_map(|name| name.strip_prefix(prefix)).map(str::to_string).collect();
+    let mut found = Branches { local: under("refs/heads/"), remote: under("refs/remotes/") };
+    found.remote.retain(|name| !name.ends_with("/HEAD"));
+    Ok(found)
 }
 
 /// Adds a worktree beside the repo and returns its folder. An existing branch, here or on a
@@ -97,6 +116,8 @@ pub fn add_worktree(root: &str, branch: &str, base: &str) -> Result<String, Stri
     if git(root, &["check-ref-format", "--branch", branch])? != branch {
         return Err(format!("'{branch}' is not a valid branch name"));
     }
+    let known = branches(root)?;
+    let branch = known.local_name(branch);
     let parent = format!("{root}.worktrees");
     let taken = |name: &String| Path::new(&parent).join(name).exists();
     let name = slug(branch);
@@ -105,10 +126,7 @@ pub fn add_worktree(root: &str, branch: &str, base: &str) -> Result<String, Stri
     let folder = Path::new(&parent).join(name).to_string_lossy().into_owned();
     let there = inside(&folder);
 
-    let known = branches(root)?.iter().any(|known| {
-        known == branch || known.split_once('/').is_some_and(|(_remote, name)| name == branch)
-    });
-    if known {
+    if known.has(branch) {
         git(root, &["worktree", "add", &there, branch])?;
     } else {
         let commit = format!("{base}^{{commit}}");
@@ -479,6 +497,26 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_longer_branch_name_is_a_new_branch() {
+        let repo = TempRepo::new();
+        repo.git(&["branch", "feat/csv"]);
+        let folder = add_worktree(&repo.root, "csv", "main").unwrap();
+        assert_eq!(branch(&folder).as_deref(), Some("csv"));
+    }
+
+    #[test]
+    fn a_remote_branch_by_its_full_name_becomes_the_local_one() {
+        let repo = TempRepo::new();
+        let origin = TempRepo::new();
+        origin.git(&["switch", "-q", "-c", "theirs"]);
+        repo.git(&["remote", "add", "origin", &origin.root]);
+        repo.git(&["fetch", "-q", "origin"]);
+        let folder = add_worktree(&repo.root, "origin/theirs", "main").unwrap();
+        assert_eq!(branch(&folder).as_deref(), Some("theirs"));
+        assert!(folder.ends_with("theirs") && !folder.ends_with("origin-theirs"), "got {folder}");
+    }
+
+    #[test]
     fn a_folder_that_is_taken_is_not_reused() {
         let repo = TempRepo::new();
         let first = add_worktree(&repo.root, "a/b", "main").unwrap();
@@ -497,7 +535,7 @@ mod tests {
             let refused = add_worktree(&repo.root, "ok", base).unwrap_err();
             assert!(refused.contains("no branch or commit"), "{base:?}: {refused}");
         }
-        assert_eq!(branches(&repo.root).unwrap(), vec!["main"], "and nothing is left behind");
+        assert_eq!(branches(&repo.root).unwrap().local, vec!["main"], "and nothing is left behind");
         assert!(!Path::new(&repo.path("my app.worktrees")).exists());
     }
 
@@ -518,8 +556,8 @@ mod tests {
         repo.git(&["switch", "-q", "-c", "newer"]);
         repo.git(&["-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "x", "--date", "2031-01-01T00:00:00"]);
         let list = branches(&repo.root).unwrap();
-        assert!(list.contains(&"newer".to_string()) && list.contains(&"origin/main".to_string()), "got {list:?}");
-        assert!(!list.iter().any(|name| name == "origin" || name.ends_with("HEAD")), "got {list:?}");
+        assert_eq!(list.local.len(), 2, "got {list:?}");
+        assert_eq!(list.remote, vec!["origin/main"]);
     }
 
     #[test]
@@ -530,7 +568,7 @@ mod tests {
         remove_worktree(&repo.root, &folder, false).unwrap();
         assert!(!Path::new(&folder).exists());
         assert!(!Path::new(&repo.path("my app.worktrees")).exists(), "nor an empty folder around it");
-        assert!(branches(&repo.root).unwrap().contains(&"fix".to_string()));
+        assert!(branches(&repo.root).unwrap().local.contains(&"fix".to_string()));
     }
 
     #[test]
@@ -571,8 +609,11 @@ mod tests {
         let inner = Path::new(&folder).join("inner");
         std::fs::create_dir(&inner).unwrap();
         let mut command = hidden("cmd.exe");
-        command.args(["/c", "pause"]).current_dir(&inner).stdin(Stdio::piped()).stdout(Stdio::null());
+        command.args(["/c", "echo started& pause"]).current_dir(&inner).stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut program = command.spawn().unwrap();
+        // It is in the folder only once it runs, which is some time after it was started.
+        let mut first = [0];
+        std::io::Read::read_exact(program.stdout.as_mut().unwrap(), &mut first).unwrap();
         let refused = remove_worktree(&repo.root, &folder, true).unwrap_err();
         assert!(refused.contains("still in use"), "got {refused}");
         assert!(Path::new(&folder).join("file.txt").exists());

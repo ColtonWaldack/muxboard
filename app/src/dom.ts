@@ -19,7 +19,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = 
 const SVG = "http://www.w3.org/2000/svg";
 
 /** An icon from the symbols in index.html. */
-export function icon(name: "plus" | "x" | "folder" | "split-h" | "split-v"): SVGSVGElement {
+export function icon(name: "plus" | "x" | "branch" | "caret" | "folder" | "split-h" | "split-v"): SVGSVGElement {
   const svg = document.createElementNS(SVG, "svg");
   svg.setAttribute("class", "i");
   svg.setAttribute("aria-hidden", "true");

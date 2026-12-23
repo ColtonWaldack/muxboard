@@ -30,6 +30,8 @@ export function workspaceName(workspace: Workspace): string {
   return workspace.branch ?? baseName(workspace.folder);
 }
 
+export const isRunning = (pane: Pane): boolean => !pane.dormant && pane.exit_code === null;
+
 /** What a pane is running, for its header: the command in progress, else its program. */
 export function programName(pane: Pane): string {
   if (pane.running) return pane.running;
@@ -86,7 +88,7 @@ export function rowOf(model: Model, workspace: Workspace, now: number): Row {
 
   const tab = workspace.tabs.find((t) => t.id === workspace.active_tab);
   const front = panes.find((pane) => pane.id === tab?.focused_pane) ?? panes[0];
-  const text = !front ? "" : front.exit_code === null ? programName(front) : `exited (${front.exit_code})`;
+  const text = !front ? "" : front.dormant ? "Not started" : front.exit_code === null ? programName(front) : `exited (${front.exit_code})`;
   return { name, state: "idle", text, wait: "", chips };
 }
 
@@ -112,6 +114,15 @@ export function groups(model: Model): Group[] {
     const repo = model.repos.find((r) => r.id === id);
     return repo ? [{ repo, workspaces }] : [];
   });
+}
+
+/** The workspace to select after a change: the same one, or if it is gone the one listed closest to it. */
+export function nearest(before: Model, after: Model, selected: Id): Id {
+  const left = new Set(after.workspaces.map((w) => w.id));
+  const order = groups(before).flatMap((group) => group.workspaces.map((w) => w.id));
+  const at = order.indexOf(selected);
+  if (at < 0 || left.has(selected)) return selected;
+  return order.slice(at).find((id) => left.has(id)) ?? order.slice(0, at).reverse().find((id) => left.has(id)) ?? selected;
 }
 
 /** The `move_workspace` requests that turn one order into another. */

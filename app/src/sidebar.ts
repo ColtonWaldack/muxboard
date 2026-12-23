@@ -1,7 +1,7 @@
 // The list of workspaces, grouped by repo, and the "needs you" footer.
 
 import { h, icon } from "./dom.ts";
-import type { Id, Model } from "./model.ts";
+import type { Id, Model, Repo } from "./model.ts";
 import { dropAt, groups, needCount, type Row, rowOf } from "./status.ts";
 
 export type SidebarHooks = {
@@ -10,6 +10,7 @@ export type SidebarHooks = {
   /** The order of all workspaces the user dragged them into. */
   reorder(want: Id[]): void;
   openFolder(): void;
+  newWorktree(repo: Repo): void;
   jump(): void;
 };
 
@@ -46,7 +47,7 @@ export class Sidebar {
   render(model: Model, selected: Id | null, now: number): void {
     if (this.#dragging) return;
     const drawn = groups(model).map(({ repo, workspaces }) => ({
-      repo: repo.id,
+      repo,
       // A plain folder has one workspace of the same name, so a heading would only repeat it.
       heading: workspaces.length > 1 || workspaces[0].branch ? repo.name : null,
       rows: workspaces.map((w) => ({ id: w.id, on: w.id === selected, ...rowOf(model, w, now) })),
@@ -58,8 +59,10 @@ export class Sidebar {
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.ws : undefined;
     this.#list.replaceChildren(
       ...drawn.map((group) =>
-        h("div", { class: "group", "data-repo": group.repo },
-          group.heading && h("div", { class: "repo" }, h("span", {}, group.heading)),
+        h("div", { class: "group", "data-repo": group.repo.id },
+          group.heading && h("div", { class: "repo" }, h("span", {}, group.heading), group.repo.git &&
+            h("button", { title: "New worktree", "aria-label": `New worktree in ${group.repo.name}`, tabindex: -1,
+              onclick: () => this.#hooks.newWorktree(group.repo) }, icon("plus"))),
           ...group.rows.map((row) => this.#row(row.id, row.on, row)))),
       h("button", { class: "open", tabindex: -1, onclick: () => this.#hooks.openFolder() }, icon("folder"), "Open folder"),
       this.#drop,

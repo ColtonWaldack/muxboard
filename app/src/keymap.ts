@@ -5,7 +5,7 @@ export type ActionId =
   | "new_tab" | "next_tab" | "previous_tab" | "rename_tab" | "close_tab"
   | "split_right" | "split_down" | "close_pane"
   | "focus_left" | "focus_right" | "focus_up" | "focus_down"
-  | "close_workspace"
+  | "close_workspace" | "new_worktree" | "remove_worktree"
   | `workspace_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
 
 export type KeyPress = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey">;
@@ -55,6 +55,8 @@ export function defaults(platform: string): Record<ActionId, string | null> {
     palette: pick("cmd+shift+p", "ctrl+shift+p"),
     jump: pick("cmd+j", "ctrl+shift+j"),
     open_folder: pick("cmd+o", "ctrl+shift+o"),
+    new_worktree: pick("cmd+shift+n", "ctrl+shift+n"),
+    remove_worktree: null,
     toggle_sidebar: pick("cmd+b", "ctrl+shift+b"),
     new_tab: pick("cmd+t", "ctrl+shift+t"),
     next_tab: "ctrl+tab",

@@ -1,18 +1,20 @@
 // Holds the current model and selection, and connects the parts of the window to the daemon.
 
 import { backend } from "./backend.ts";
+import type { Branches } from "./branches.ts";
 import { ask, dialogOpen, notice } from "./dialogs.ts";
 import { h } from "./dom.ts";
 import { type ActionId, chordOf, keyLabel, resolve } from "./keymap.ts";
 import { neighbour, setRatio, type Side } from "./layout.ts";
-import type { Dir, Id, Model, Tab, Workspace } from "./model.ts";
+import type { Dir, Id, Model, Repo, Tab, Workspace } from "./model.ts";
 import { type Item, openPalette } from "./palette.ts";
 import { Panes } from "./panes.ts";
 import { Sidebar } from "./sidebar.ts";
-import { announcements, focusIn, groups, longestWaiting, moves, panesOf, workspaceName } from "./status.ts";
+import { announcements, focusIn, groups, isRunning, longestWaiting, moves, nearest, panesOf, workspaceName } from "./status.ts";
 import "./styles.css";
 import { Tabs } from "./tabs.ts";
 import type { Request } from "./wire.ts";
+import { askApproval, askNewWorktree, type ProjectFile } from "./worktrees.ts";
 
 const settings = await backend.settings();
 document.documentElement.dataset.platform = settings.platform;
@@ -87,6 +89,7 @@ const sidebar = new Sidebar({
     for (const move of list) void send({ type: "move_workspace", ...move });
   },
   openFolder: () => run("open_folder"),
+  newWorktree,
   jump: () => run("jump"),
 }, keyFor("jump") ?? null);
 
@@ -169,21 +172,99 @@ function split(pane: Id, dir: Dir): void {
 async function closeWorkspace(id: Id): Promise<void> {
   const workspace = model?.workspaces.find((w) => w.id === id);
   if (!model || !workspace) return;
-  const running = panesOf(model, workspace).filter((pane) => pane.exit_code === null).length;
-  if (running > 0) {
-    const terminals = running === 1 ? "Its terminal stops." : `Its ${running} terminals stop.`;
-    const answer = await ask(`Close ${workspaceName(workspace)}?`, `${terminals} The folder stays as it is.`, [
+  const stops = whatStops(workspace);
+  if (stops || workspace.is_worktree) {
+    const answer = await ask(`Close ${workspaceName(workspace)}?`, `${stops}The folder stays as it is.`, [
       { value: "cancel", label: "Cancel" },
+      ...(workspace.is_worktree ? [{ value: "remove", label: "Remove worktree…" }] : []),
       { value: "close", label: "Close workspace" },
     ]);
+    if (answer === "remove") return removeWorktree(workspace);
     if (answer !== "close") return;
   }
-  // Stay near the one that goes away.
-  const order = groups(model).flatMap((g) => g.workspaces.map((w) => w.id));
-  const at = order.indexOf(id);
-  const next = order[at + 1] ?? order[at - 1];
-  if (current().workspace?.id === id && next !== undefined) select(next);
   await send({ type: "close_workspace", workspace: id });
+}
+
+function whatStops(workspace: Workspace): string {
+  const running = panesOf(model!, workspace).filter(isRunning).length;
+  return running === 0 ? "" : running === 1 ? "Its terminal stops. " : `Its ${running} terminals stop. `;
+}
+
+async function removeWorktree(workspace: Workspace): Promise<void> {
+  const name = workspaceName(workspace);
+  const body = `${whatStops(workspace)}Its folder is deleted, along with files that git ignores. The branch is kept.`;
+  const sure = await ask(`Remove ${name}?`, body, [{ value: "cancel", label: "Cancel" }, { value: "remove", label: "Remove worktree" }]);
+  if (sure !== "remove") return;
+  const remove = (force: boolean) => send<{ removed: boolean; why?: string }>({ type: "worktree_remove", workspace: workspace.id, force });
+  const result = await remove(false);
+  if (!result || result.removed) return;
+  const anyway = await ask(`Remove ${name} anyway?`, `${result.why} Removing the worktree loses them for good.`, [
+    { value: "remove", label: "Remove anyway" },
+    { value: "keep", label: "Keep worktree" },
+  ]);
+  if (anyway === "remove") await remove(true);
+}
+
+const repoOf = (workspace: Workspace | null): Repo | undefined => model?.repos.find((repo) => repo.id === workspace?.repo);
+
+function newWorktree(repo: Repo): void {
+  const { workspace } = current();
+  const near = workspace?.repo === repo.id ? workspace : model?.workspaces.find((w) => w.repo === repo.id);
+  if (!near) return;
+  const branches = backend.request<Branches>({ type: "branches", repo: repo.id });
+  askNewWorktree(repo, settings.home, branches, async (wanted) => {
+    // A mistake in the project file is worth knowing, but the worktree can do without it.
+    let mistake: unknown = null;
+    const found = await projectOf(near).catch((error) => void (mistake = error));
+    const steps = found && (found.project.worktree.setup !== null || found.project.worktree.layout.length > 0);
+    const asked = steps && !found.trusted;
+    if (asked && (await approve(near, found, "Create without them")) === null) return false;
+    const made = await backend.request<{ workspace: Id; setup_skipped: boolean }>({ type: "worktree_create", repo: repo.id, ...wanted });
+    select(made.workspace);
+    if (mistake) explain(mistake);
+    else if (made.setup_skipped && !asked) {
+      notice("The setup for new worktrees was skipped, because this branch has a version of .muxboard.json that you have not approved.");
+    }
+    return true;
+  });
+}
+
+// ---------- project commands ----------
+
+/** The project file that applies to a workspace. Undefined when there is none. */
+const projectOf = (workspace: Workspace): Promise<ProjectFile | undefined> =>
+  backend.request<ProjectFile | undefined>({ type: "project", workspace: workspace.id });
+
+/** Asks the user to approve the project file as it was just read. Null if they pressed Escape. */
+async function approve(workspace: Workspace, found: ProjectFile, refuse: string): Promise<boolean | null> {
+  const answer = await askApproval(repoOf(workspace)?.name ?? workspaceName(workspace), found, refuse);
+  if (answer) await backend.request({ type: "trust_project", workspace: workspace.id, content: found.content });
+  return answer;
+}
+
+async function projectItems(workspace: Workspace): Promise<Item[]> {
+  const repo = repoOf(workspace)?.name ?? workspaceName(workspace);
+  let found: ProjectFile | undefined;
+  try {
+    found = await projectOf(workspace);
+  } catch (error) {
+    return [{ title: "Show the mistake in .muxboard.json", note: repo, run: () => explain(error) }];
+  }
+  if (!found) return [];
+  const { content, trusted, project } = found;
+  if (trusted) {
+    return project.commands.map((command) => ({ title: command.name, note: `${repo} command`, run: () => void runCommand(workspace, command) }));
+  }
+  const review = () => approve(workspace, { content, trusted, project }, "Not now").then((approved) => approved && showPalette(), explain);
+  return [{ title: "Review project commands", note: repo, run: () => void review() }];
+}
+
+async function runCommand(workspace: Workspace, { name, command, confirm }: ProjectFile["project"]["commands"][number]): Promise<void> {
+  if (confirm) {
+    const sure = await ask(`Run ${name}?`, command, [{ value: "cancel", label: "Cancel" }, { value: "run", label: "Run" }]);
+    if (sure !== "run") return;
+  }
+  await send({ type: "run_command", workspace: workspace.id, name });
 }
 
 type Action = { title: string; run(): void; when?(): boolean };
@@ -253,6 +334,22 @@ const actions: Record<ActionId, Action> = {
   previous_tab: { title: "Previous tab", when: manyTabs, run: () => step(-1) },
   rename_tab: { title: "Rename tab", when: manyTabs, run: () => void tabs.rename(current().tab!.id) },
   close_tab: { title: "Close tab", when: manyTabs, run: () => void send({ type: "close_tab", tab: current().tab!.id }) },
+  new_worktree: {
+    title: "New worktree",
+    when: () => repoOf(current().workspace)?.git ?? false,
+    run() {
+      const repo = repoOf(current().workspace);
+      if (repo?.git) newWorktree(repo);
+    },
+  },
+  remove_worktree: {
+    title: "Remove worktree",
+    when: () => current().workspace?.is_worktree ?? false,
+    run() {
+      const { workspace } = current();
+      if (workspace?.is_worktree) void removeWorktree(workspace);
+    },
+  },
   toggle_sidebar: { title: "Toggle sidebar", run: () => void document.documentElement.toggleAttribute("data-no-sidebar") },
   close_workspace: {
     title: "Close workspace",
@@ -274,7 +371,8 @@ function showPalette(): void {
     .map((id) => ({ title: actions[id].title, key: keyFor(id), run: () => run(id) }));
   const workspaces: Item[] = !model ? [] : groups(model).flatMap(({ repo, workspaces }) =>
     workspaces.map((w) => ({ title: workspaceName(w), note: repo.name, run: () => select(w.id) })));
-  openPalette([...commands, ...workspaces]);
+  const { workspace } = current();
+  openPalette([...commands, ...workspaces], workspace ? projectItems(workspace) : undefined);
 }
 
 // Capturing, so that a key bound here never reaches the terminal as well.
@@ -294,7 +392,7 @@ for (const type of ["focus", "blur"]) addEventListener(type, tellFocus);
 
 backend.onCloseRequested(async () => {
   if (dialogOpen()) return;
-  const running = model?.panes.filter((pane) => pane.exit_code === null).length ?? 0;
+  const running = model?.panes.filter(isRunning).length ?? 0;
   if (running > 0) {
     const answer = await ask(
       running === 1 ? "1 terminal is still running" : `${running} terminals are still running`,
@@ -315,13 +413,14 @@ setInterval(() => {
 }, 15_000);
 
 if (import.meta.env.DEV) {
-  Object.assign(window, { muxboard: { panes, model: () => model, front: () => front, stopAll: () => backend.request({ type: "stop_all" }) } });
+  Object.assign(window, { muxboard: { panes, model: () => model, front: () => front, closeWorkspace: () => run("close_workspace"), stopAll: () => backend.request({ type: "stop_all" }) } });
 }
 
 try {
   await backend.connect({
     onModel(next) {
       const first = model === null;
+      if (model && selected !== null) remember(nearest(model, next, selected));
       model = next;
       applyInFlight();
       render();

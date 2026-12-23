@@ -16,7 +16,7 @@ let nextId = 100;
 
 function pane(running: string, cwd: string, state: PaneState = { state: "idle" }): Id {
   const id = nextId++;
-  panes.push({ id, command: ["zsh"], cwd, branch: null, running, exit_code: null, ...state } as Pane);
+  panes.push({ id, command: ["zsh"], cwd, branch: null, running, exit_code: null, dormant: false, ...state } as Pane);
   return id;
 }
 
@@ -52,9 +52,9 @@ const csv = workspace(1, "feat/csv-import", [agents, tab("servers", leaf(server)
 
 const model: Model = {
   repos: [
-    { id: 1, root: `${HOME}/code/ledger-api`, name: "ledger-api" },
-    { id: 2, root: `${HOME}/code/storefront-web`, name: "storefront-web" },
-    { id: 3, root: `${HOME}/code/infra`, name: "infra" },
+    { id: 1, root: `${HOME}/code/ledger-api`, name: "ledger-api", git: true },
+    { id: 2, root: `${HOME}/code/storefront-web`, name: "storefront-web", git: true },
+    { id: 3, root: `${HOME}/code/infra`, name: "infra", git: true },
   ],
   workspaces: [
     main,
@@ -113,6 +113,20 @@ const text: Record<Id, string[]> = {
   ],
 };
 
+const answers: Record<string, unknown> = {
+  branches: { local: ["feat/csv-import", "main", "fix/rounding-errors"], remote: ["origin/main"], current: "main" },
+  project: {
+    content: "", trusted: false, project: {
+      commands: [
+        { name: "Run the tests", command: "cargo watch -x test", confirm: false },
+        { name: "Reset the dev database", command: "sqlx database reset -y", confirm: true },
+      ],
+      worktree: { setup: "cp ../../ledger-api/.env . && cargo fetch", layout: [{ split: "right", run: "cargo watch -x test" }] },
+    },
+  },
+  worktree_create: { workspace: csv.id, setup_skipped: false },
+};
+
 let handlers: Handlers | null = null;
 
 export const backend: Backend = {
@@ -131,7 +145,7 @@ export const backend: Backend = {
       const id = request.pane as Id;
       handlers?.onOutput(id, new TextEncoder().encode((text[id] ?? [`${dim("$")} `]).join("\r\n")), false);
     }
-    return undefined as T;
+    return answers[request.type] as T;
   },
   write() {},
 };

@@ -176,7 +176,7 @@ fn branches_are_listed_with_the_current_one() {
     let repo = model_where(&mut client, |m| m.repos[0].git).repos[0].id;
     let reply = ok(&mut client, Request::Branches { repo }).unwrap();
     assert_eq!(reply["current"], "main");
-    assert_eq!(reply["branches"].as_array().unwrap().len(), 2);
+    assert_eq!(reply["local"].as_array().unwrap().len(), 2);
 }
 
 #[test]

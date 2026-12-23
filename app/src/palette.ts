@@ -13,7 +13,8 @@ export type Item = {
   run(): void;
 };
 
-export function openPalette(items: Item[]): void {
+/** `later` are items that take a moment to find out. They are added at the end. */
+export function openPalette(items: Item[], later?: Promise<Item[]>): void {
   let shown = items;
   let at = 0;
   const input = h("input", {
@@ -53,6 +54,14 @@ export function openPalette(items: Item[]): void {
   input.addEventListener("input", () => {
     shown = search(items, input.value);
     at = 0;
+    draw();
+  });
+  void later?.then((more) => {
+    if (more.length === 0) return;
+    const chosen = shown[at];
+    items = [...items, ...more];
+    shown = search(items, input.value);
+    at = Math.max(0, shown.indexOf(chosen));
     draw();
   });
   input.addEventListener("keydown", (event) => {

@@ -20,6 +20,8 @@ export type Pane = PaneState & {
   branch: string | null;
   running: string | null;
   exit_code: number | null;
+  /** Nothing has been started in it yet. Attaching to it does that. */
+  dormant: boolean;
 };
 
 export type Tab = { id: Id; name: string; layout: Tree; focused_pane: Id };
@@ -35,6 +37,7 @@ export type Workspace = {
   statuses: Record<string, string>;
 };
 
-export type Repo = { id: Id; root: string; name: string };
+/** `git` is false for a plain folder. */
+export type Repo = { id: Id; root: string; name: string; git: boolean };
 
 export type Model = { repos: Repo[]; workspaces: Workspace[]; panes: Pane[]; next_id: Id };

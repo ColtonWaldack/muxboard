@@ -1,70 +1,21 @@
 // End-to-end check of the interface against a real daemon and real shells, in a headless
 // browser. Build the daemon first (cargo build -p muxboard), then:  node scripts/gate.mjs
 
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import { app, sleep, startBrowser, startVite, until } from "./browser.mjs";
+import { sleep, until } from "./browser.mjs";
+import { check, daemon, front, gate, model, page, paneCount, prompt, root, runs, shows, tab, tool, url, windows } from "./live.mjs";
 
-const windows = process.platform === "win32";
-const root = mkdtempSync(join(tmpdir(), "mb-gate-"));
-const data = join(root, "data");
 const second = join(root, "second-folder");
 const third = join(root, "third-folder");
-for (const dir of [data, second, third]) mkdirSync(dir);
+for (const dir of [second, third]) mkdirSync(dir);
 
-const muxboard = join(app, "../target/debug", windows ? "muxboard.exe" : "muxboard");
-const daemon = spawn(muxboard, ["daemon"], {
-  env: { ...process.env, MUXBOARD_DATA_DIR: data }, windowsHide: true, stdio: "ignore",
-});
-process.on("exit", () => daemon.kill());
-// Several gates can run at once if each gets its own number:  node scripts/gate.mjs 2
-const slot = Number(process.argv[2] ?? 0);
-const [vite, page] = await Promise.all([startVite(1440 + slot, { MB_LIVE_DIR: data }), startBrowser(9440 + slot)]);
-
-let passed = 0;
-async function check(what, run) {
-  try {
-    await run();
-    passed++;
-    console.log(`ok    ${what}`);
-  } catch (error) {
-    await page.shot(join(tmpdir(), "mb-gate-failure.png")).catch(() => {});
-    const state = await page.eval("JSON.stringify({ front: muxboard.front(), model: muxboard.model() })").catch(() => "?");
-    throw new Error(`${what}: ${error.message}\n${state}`);
-  }
-}
-
-const model = "muxboard.model()";
-const tab = "(() => { const m = muxboard.model(); const w = m.workspaces.find((w) => String(w.id) === document.querySelector('.ws.on').dataset.ws); return w.tabs.find((t) => t.id === w.active_tab); })()";
-const front = () => page.eval("muxboard.front()");
-const shows = (pane, text, timeout) =>
-  page.until(`muxboard.panes.term(${pane})?.text().includes(${JSON.stringify(text)})`, `${JSON.stringify(text)} in pane ${pane}`, timeout);
-const paneCount = (n) => page.until(`document.querySelectorAll('.pane').length === ${n}`, `${n} panes on screen`);
-const prompt = windows ? "PS " : "$";
-
-/** Types a command whose output differs from what was typed, and waits for that output. */
-async function runs(pane, a, b) {
-  await page.type(windows ? `echo ('${a}'+'${b}')` : `echo ${a}''${b}`);
-  await page.press("enter");
-  await shows(pane, a + b);
-}
-
-/** Runs the command-line tool as if from inside `pane`. */
-function tool(pane, args, input = {}) {
-  const env = { ...process.env, MUXBOARD_DATA_DIR: data, MUXBOARD_PANE: String(pane) };
-  const { status, stderr } = spawnSync(muxboard, args, { env, input: JSON.stringify(input), encoding: "utf8", windowsHide: true });
-  if (status !== 0) throw new Error(`muxboard ${args.join(" ")} failed: ${stderr}`);
-}
 const hook = (pane, event, input) => tool(pane, ["hook", "claude", event], input);
 const row = "document.querySelector('.ws.on')";
 const stateOf = (pane) => `${model}.panes.find((p) => p.id === ${pane}).state`;
 
 let one, two, three;
-try {
-  await page.goto(`${vite.url}?live`);
-
+await gate(async () => {
   await check("the first start opens a shell in the home folder", async () => {
     one = await page.until("muxboard.front()", "a focused pane");
     await shows(one, prompt, 30_000);
@@ -247,7 +198,7 @@ try {
   await check("a page reload brings back the layout and the earlier output", async () => {
     await page.press("ctrl+alt+2");
     await page.until(`muxboard.front() === ${two}`, "the first folder's pane");
-    await page.goto(`${vite.url}?live`);
+    await page.goto(url);
     await paneCount(2);
     await shows(two, "gate-two");
     await shows(one, "after-click");
@@ -263,7 +214,7 @@ try {
       await shows(two, "full-screen");
       // Several times, because a repaint that depends on timing would only fail now and then.
       for (let n = 1; n <= 5; n++) {
-        await page.goto(`${vite.url}?live`);
+        await page.goto(url);
         const whole = `((s) => s[0].startsWith("full-screen") && s.slice(1, 5).every((line) => line.startsWith("~")))(muxboard.panes.term(${two}).screen())`;
         await page.until(whole, `vim's whole screen after reload ${n}`, 3_000).catch(async (error) => {
           throw new Error(`${error.message}; it shows ${JSON.stringify(await page.eval(`muxboard.panes.term(${two}).screen().slice(0, 5)`))}`);
@@ -314,7 +265,7 @@ try {
   });
 
   await check("closing the window can stop everything", async () => {
-    await page.goto(`${vite.url}?live`);
+    await page.goto(url);
     await page.eval("void dispatchEvent(new Event('mb-close-requested'))");
     await page.until("document.querySelector('dialog[open]')", "the question");
     await page.click("dialog .btn:not(.pri)");
@@ -329,24 +280,4 @@ try {
     await sleep(200);
     if (!(await page.eval(offered))) throw new Error("another notice replaced it");
   });
-
-  const complaints = [...new Set(page.complaints)].filter((text) => !text.includes("[vite]"));
-  await check("the page logged no errors or warnings", async () => {
-    if (complaints.length) throw new Error(complaints.join("\n"));
-  });
-  console.log(`\n${passed} checks passed`);
-} catch (error) {
-  console.error(`\nFAILED  ${error.message}`);
-  process.exitCode = 1;
-} finally {
-  // Ask before killing: on Windows a killed daemon leaves its console hosts running.
-  if (daemon.exitCode === null) {
-    await page.eval("void muxboard.stopAll().catch(() => {})").catch(() => {});
-    await until(() => daemon.exitCode !== null, "the daemon to end", 3_000).catch(() => {});
-  }
-  await page.stop();
-  vite.stop();
-  if (daemon.exitCode === null) daemon.kill();
-  await sleep(300);
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-}
+});

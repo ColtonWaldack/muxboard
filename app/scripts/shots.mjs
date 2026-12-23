@@ -19,6 +19,15 @@ try {
   await page.press("ctrl+shift+p");
   await shot("palette");
   await page.press("escape");
+  await page.press("ctrl+shift+n");
+  await page.until("!document.querySelector('dialog select').disabled", "the branches");
+  await page.type("feat/receipt-ocr");
+  await shot("new-worktree");
+  await page.press("enter");
+  await page.until("document.querySelectorAll('dialog').length === 2", "the question about the project file");
+  await shot("approve-project");
+  await page.press("escape");
+  await page.press("escape");
   await page.eval(`void dispatchEvent(new Event("mb-close-requested"))`);
   await shot("keep-running");
   await page.press("escape");

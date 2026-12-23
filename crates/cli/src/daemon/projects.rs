@@ -178,9 +178,9 @@ impl Daemon {
                 let root = self.root_of(repo)?;
                 let work = move || {
                     let branches = gitx::branches(&root)?;
-                    let current = gitx::checkout(&root).and_then(|at| at.branch).filter(|name| branches.contains(name));
-                    let current = current.or_else(|| branches.first().cloned());
-                    Ok(Some(json!({ "branches": branches, "current": current })))
+                    let current = gitx::checkout(&root).and_then(|at| at.branch).filter(|name| branches.local.contains(name));
+                    let current = current.or_else(|| branches.local.first().cloned());
+                    Ok(Some(json!({ "local": branches.local, "remote": branches.remote, "current": current })))
                 };
                 self.apart(work, move |daemon, answer: Answer| daemon.reply(client, id, answer));
             }

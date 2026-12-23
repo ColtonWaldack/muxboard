@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Model, Pane, PaneState, Workspace } from "./model.ts";
-import { announcements, commandName, displayPath, dropAt, focusIn, groups, longestWaiting, moves, needCount, programName, rowOf, waitText } from "./status.ts";
+import {
+  announcements, commandName, displayPath, dropAt, focusIn, groups, isRunning, longestWaiting, moves, nearest, needCount,
+  programName, rowOf, waitText,
+} from "./status.ts";
 
 const MIN = 60_000;
 const NOW = 100 * 60 * MIN;
 
 function pane(id: number, state: PaneState = { state: "idle" }, more: Partial<Pane> = {}): Pane {
-  return { id, command: [], cwd: "/code/app", branch: null, running: null, exit_code: null, ...more, ...state } as Pane;
+  return { id, command: [], cwd: "/code/app", branch: null, running: null, exit_code: null, dormant: false, ...more, ...state } as Pane;
 }
 
 function workspace(id: number, repo: number, panes: number[], more: Partial<Workspace> = {}): Workspace {
@@ -24,7 +27,7 @@ function workspace(id: number, repo: number, panes: number[], more: Partial<Work
 }
 
 function model(workspaces: Workspace[], panes: Pane[]): Model {
-  const repos = [...new Set(workspaces.map((w) => w.repo))].map((id) => ({ id, root: `/code/r${id}`, name: `r${id}` }));
+  const repos = [...new Set(workspaces.map((w) => w.repo))].map((id) => ({ id, root: `/code/r${id}`, name: `r${id}`, git: false }));
   return { repos, workspaces, panes, next_id: 9999 };
 }
 
@@ -73,6 +76,24 @@ test("an idle row shows what runs in the pane it would open to", () => {
 test("an exited pane says so on an idle row", () => {
   const m = model([workspace(1, 1, [1])], [pane(1, { state: "idle" }, { exit_code: 3 })]);
   assert.equal(rowOf(m, m.workspaces[0], NOW).text, "exited (3)");
+});
+
+test("a pane that has not been looked at yet is not running", () => {
+  const m = model([workspace(1, 1, [1])], [pane(1, { state: "idle" }, { dormant: true })]);
+  assert.equal(rowOf(m, m.workspaces[0], NOW).text, "Not started");
+  assert.deepEqual([pane(1), pane(1, { state: "idle" }, { dormant: true }), pane(1, { state: "idle" }, { exit_code: 0 })].map(isRunning), [true, false, false]);
+});
+
+test("when the selected workspace goes away, the one listed next to it takes over", () => {
+  const all = [workspace(1, 1, [1]), workspace(2, 2, [2]), workspace(3, 1, [3]), workspace(4, 2, [4])]; // Listed as 1, 3, 2, 4.
+  const before = model(all, []);
+  const without = (...ids: number[]) => model(all.filter((w) => !ids.includes(w.id)), []);
+  assert.equal(nearest(before, without(3), 3), 2);
+  assert.equal(nearest(before, without(4), 4), 2, "the last one leaves the one above");
+  assert.equal(nearest(before, without(2, 4), 2), 3, "of those that are left");
+  assert.equal(nearest(before, without(1), 3), 3, "one that is still there stays");
+  assert.equal(nearest(before, without(), 9), 9, "one that is not listed yet stays too");
+  assert.equal(nearest(before, model([], []), 1), 1);
 });
 
 test("status chips keep their order by key", () => {
