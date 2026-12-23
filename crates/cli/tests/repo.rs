@@ -158,14 +158,44 @@ fn a_new_worktree_opens_and_types_what_to_start() {
     assert!(daemon.dir.join("app.worktrees/feat-ocr/file.txt").exists());
 }
 
+/// Git checks a branch out only once, so asking for one again has to lead to where it is.
+#[test]
+fn a_branch_that_is_checked_out_already_is_gone_to() {
+    let (_daemon, mut client, repo) = with_repo();
+    let (_, home) = open_repo(&mut client, &repo);
+    let repo_id = model_where(&mut client, |m| m.repos[0].git).repos[0].id;
+    let made = create(&mut client, repo_id, "feat/ocr", None);
+    let listed = ok(&mut client, Request::Branches { repo: repo_id }).unwrap();
+    assert_eq!(listed["open"], json!(["main", "feat/ocr"]));
+
+    let again = create(&mut client, repo_id, "feat/ocr", Some(&print("typed-again")));
+    assert_eq!((&again["workspace"], &again["pane"]), (&made["workspace"], &made["pane"]));
+    assert_eq!(create(&mut client, repo_id, "main", None)["pane"], json!(home), "the main checkout counts too");
+    let pane = made["pane"].as_u64().unwrap() as Id;
+    ok(&mut client, Request::Attach { pane });
+    type_into(&mut client, pane, &enter(&print("only-this")));
+    let seen = read_until(&mut client, pane, b"only-this", WAIT);
+    assert!(!String::from_utf8_lossy(&seen).contains("typed-again"), "nothing is typed into a terminal that is in use");
+
+    // Without a tab it opens one, and that may start something.
+    let workspace = made["workspace"].as_u64().unwrap() as Id;
+    let tab = made["tab"].as_u64().unwrap() as Id;
+    ok(&mut client, Request::CloseTab { tab });
+    let back = create(&mut client, repo_id, "feat/ocr", Some(&print("started")));
+    assert_ne!(back["workspace"], json!(workspace));
+    let pane = back["pane"].as_u64().unwrap() as Id;
+    ok(&mut client, Request::Attach { pane });
+    read_until(&mut client, pane, b"started", WAIT);
+}
+
 #[test]
 fn a_worktree_that_git_refuses_is_reported_and_adds_nothing() {
     let (_daemon, mut client, repo) = with_repo();
     open_repo(&mut client, &repo);
     let repo = model_where(&mut client, |m| m.repos[0].git).repos[0].id;
-    let request = Request::WorktreeCreate { repo, branch: "main".into(), base: "main".into(), start: None };
+    let request = Request::WorktreeCreate { repo, branch: "no..name".into(), base: "main".into(), start: None };
     let refused = client.request(request).unwrap().unwrap_err();
-    assert!(refused.contains("main"), "got {refused}");
+    assert!(refused.contains("no..name"), "got {refused}");
     let unknown = Request::WorktreeCreate { repo: 999, branch: "x".into(), base: "main".into(), start: None };
     assert!(client.request(unknown).unwrap().is_err());
     let model: Model = serde_json::from_value(ok(&mut client, Request::List).unwrap()).unwrap();

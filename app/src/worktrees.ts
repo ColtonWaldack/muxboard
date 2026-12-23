@@ -1,12 +1,16 @@
 // The dialogs for a new worktree and for approving a project file.
 
-import { type Branches, isKnown, localName, slug } from "./branches.ts";
-import { notice, show } from "./dialogs.ts";
+import { type Branches, isKnown, localName, slug, suggest } from "./branches.ts";
+import { ask, notice, show } from "./dialogs.ts";
 import { h, icon } from "./dom.ts";
 import type { Dir, Repo } from "./model.ts";
 import { displayPath } from "./status.ts";
 
-export type Wanted = { branch: string; base: string; start: string | null };
+/** `open` is whether the branch is checked out already, so that nothing new is made. */
+export type Wanted = { branch: string; base: string; start: string | null; open: boolean };
+
+/** More than anyone reads through. Another letter finds the rest. */
+const MAX_SUGGESTIONS = 50;
 
 /** The project file as the daemon found it. */
 export type ProjectFile = {
@@ -20,17 +24,27 @@ export type ProjectFile = {
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** Asks what the worktree should be. `create` makes it, or returns false to go back to the dialog. */
+/**
+ * Asks for a branch and goes to its worktree, which is made if there is none. While typing, the
+ * branches that fit are listed: Tab takes one over, Enter goes there. A new name is asked about.
+ * `create` does it, or returns false to go back to the dialog.
+ */
 export function askNewWorktree(
   repo: Repo, home: string, agents: { name: string; command: string }[], branches: Promise<Branches>,
   create: (wanted: Wanted) => Promise<boolean>,
 ): void {
   const choices = [{ name: "Shell", command: null }, ...agents];
-  let known: Branches = { local: [], remote: [], current: null };
+  let known: Branches = { local: [], remote: [], open: [], current: null };
   let busy = false;
   const branch = h("input", {
     class: "in", id: "wt-branch", autofocus: true, autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-describedby": "wt-help",
+    role: "combobox", "aria-controls": "wt-list", "aria-expanded": "false",
   });
+  const list = h("div", { class: "pl fits", id: "wt-list", role: "listbox", "aria-label": "Branches", hidden: true });
+  let fits: ReturnType<typeof suggest> = [];
+  let at = 0;
+  /** Whether the arrows chose the one that is marked. Otherwise Enter is about what was typed. */
+  let chosen = false;
   const help = h("p", { class: "help", id: "wt-help" });
   const base = h("select", { class: "in", id: "wt-base", disabled: true });
   const last = localStorage.getItem("start");
@@ -43,21 +57,53 @@ export function askNewWorktree(
   const draw = () => {
     const name = localName(known, branch.value.trim());
     const exists = isKnown(known, name);
-    help.textContent = exists
-      ? "This branch already exists. Its worktree starts from where the branch is now."
-      : "Creates the branch. Type an existing name to check that one out instead.";
+    const open = known.open.includes(name);
+    help.textContent = open
+      ? "This branch already has a worktree. You go there."
+      : exists
+        ? "This branch already exists. Its worktree starts from where the branch is now."
+        : name
+          ? "A new branch. You are asked before it is created."
+          : "Type part of a branch to find it, or a new name.";
     base.disabled = exists || known.current === null;
     const between = repo.root.includes("\\") ? "\\" : "/";
     folder.textContent = displayPath(`${repo.root}.worktrees${between}${name ? slug(name) : ""}`, home);
     submit.disabled = busy || !name || known.current === null;
-    submit.replaceChildren(busy ? "Creating…" : "Create worktree", h("kbd", {}, "↵"));
+    submit.replaceChildren(busy ? (open ? "Opening…" : "Creating…") : open ? "Go to worktree" : "Create worktree", h("kbd", {}, "↵"));
+  };
+
+  const mark = (index: number) => {
+    at = index;
+    list.replaceChildren(...fits.map(({ title, note }, i) =>
+      h("div", {
+        class: i === at ? "pi on" : "pi", id: `wt-fit-${i}`, role: "option", "aria-selected": String(i === at),
+        onpointerdown: (event: Event) => event.preventDefault(), // The keyboard stays in the field.
+        onclick: () => take(i),
+      }, h("span", {}, title), note && h("small", {}, note), i === at && h("kbd", {}, "Tab"))));
+    list.children[at]?.scrollIntoView({ block: "nearest" });
+    if (list.hidden) branch.removeAttribute("aria-activedescendant");
+    else branch.setAttribute("aria-activedescendant", `wt-fit-${at}`);
+  };
+  const offer = (on: boolean) => {
+    fits = on ? suggest(known, branch.value.trim()).slice(0, MAX_SUGGESTIONS) : [];
+    // A name that is complete needs no suggestion of itself.
+    list.hidden = fits.length === 0 || (fits.length === 1 && fits[0].title === branch.value.trim());
+    branch.setAttribute("aria-expanded", String(!list.hidden));
+    chosen = false;
+    mark(0);
+  };
+  const take = (index: number) => {
+    branch.value = fits[index].title;
+    problem.textContent = "";
+    offer(false);
+    draw();
   };
 
   const field = (label: string, target: string | null, ...content: (Node | string)[]) =>
     h("div", { class: "f" }, h(target ? "label" : "div", { class: "label", for: target }, label), ...content);
   const form = h("form", {},
     h("h2", { id: "wt-title" }, "New worktree ", h("span", {}, `in ${repo.name}`)),
-    field("Branch", "wt-branch", branch, help),
+    field("Branch", "wt-branch", h("div", { class: "find-branch" }, branch, list), help),
     field("Based on", "wt-base", h("div", { class: "pick" }, icon("branch"), base, icon("caret"))),
     field("Start with", null, h("div", { class: "seg", role: "radiogroup", "aria-label": "Start with" },
       ...choices.map(({ name }, i) => h("label", {}, starts[i], h("span", {}, name))))),
@@ -74,18 +120,49 @@ export function askNewWorktree(
   };
   branch.addEventListener("input", () => {
     problem.textContent = "";
+    offer(branch.value.trim() !== "");
     draw();
+  });
+  branch.addEventListener("blur", () => offer(false));
+  branch.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (step && list.hidden) offer(true);
+    else if (step) {
+      mark((at + step + fits.length) % fits.length);
+      chosen = true;
+    } else if (list.hidden) return;
+    else if (event.key === "Tab" && !event.shiftKey) take(at);
+    else if (event.key === "Escape") offer(false);
+    else {
+      if (event.key === "Enter" && chosen) take(at); // And on to going there.
+      return;
+    }
+    event.preventDefault();
   });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (submit.disabled) return;
+    const name = localName(known, branch.value.trim());
+    if (!isKnown(known, name)) {
+      const [close] = suggest(known, name);
+      offer(false);
+      const instead = close ? ` To go to ${close.title} instead, cancel and press Tab while it is marked.` : "";
+      const sure = await ask(`Create a new branch named ${name}?`, `It starts from ${base.value}.${instead}`,
+        [{ value: "cancel", label: "Cancel" }, { value: "create", label: "Create branch" }]);
+      if (sure !== "create") {
+        branch.focus();
+        return offer(true);
+      }
+    }
+    offer(false);
     const start = choices[starts.findIndex((input) => input.checked)];
     localStorage.setItem("start", start.name);
     busy = true;
     problem.textContent = "";
     draw();
     try {
-      if (await create({ branch: branch.value.trim(), base: base.value, start: start.command })) dialog.close();
+      if (await create({ branch: name, base: base.value, start: start.command, open: known.open.includes(name) })) dialog.close();
     } catch (error) {
       fail(error);
     }
@@ -93,11 +170,12 @@ export function askNewWorktree(
     draw();
   });
   branches.then((found) => {
-    known = found;
+    known = { ...found, open: found.open ?? [] }; // A background process from before 0.2 does not say.
     for (const [label, names] of [["Local", found.local], ["Remote", found.remote]] as const) {
       if (names.length > 0) base.append(h("optgroup", { label }, ...names.map((name) => h("option", { selected: name === found.current }, name))));
     }
     if (found.current === null) problem.textContent = "This repo has no commits yet, so there is nothing to start a worktree from.";
+    if (branch.value.trim()) offer(true);
     draw();
   }, fail);
   draw();
@@ -127,7 +205,7 @@ export function askApproval(repo: string, { project }: ProjectFile, refuse: stri
       h("p", {}, "These come from the file .muxboard.json in the repo and run on your computer. If the file changes, you are asked again."),
       h("dl", { class: "runs" }, ...rows.flatMap(([name, command]) => [h("dt", {}, name), h("dd", {}, command)])),
       h("div", { class: "btns" }, button(refuse, false, { class: "btn", autofocus: true }), button("Approve", true, { class: "btn pri" })));
-    dialog.addEventListener("close", () => resolve(answer));
     show(dialog);
+    dialog.addEventListener("close", () => resolve(answer)); // After "show", as in "ask".
   });
 }

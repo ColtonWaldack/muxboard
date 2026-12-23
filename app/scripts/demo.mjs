@@ -205,15 +205,17 @@ const scenes = {
     await hold(1800);
   },
 
-  /** A new worktree with an agent in it, then a command of the project from the palette. */
+  /** A branch found by a few letters, its worktree with an agent in it, then a command of the project from the palette. */
   async worktree() {
     await fitting();
     await page.eval(`scene.answers.project.trusted = true`);
     await hold(500);
     await keys("cmd+shift+n", "⌘ ⇧ N");
     await page.until("!document.querySelector('dialog select').disabled", "the branches");
-    await typing("feat/receipt-ocr");
-    await hold(200);
+    await typing("rcpt", 130);
+    await hold(900);
+    await page.press("tab");
+    await hold(600);
     await click(await row("Claude Code"));
     await hold(300);
     await page.eval(`{

@@ -28,8 +28,9 @@ export function ask<T extends string>(title: string, body: string, buttons: { va
           dialog.close();
         } }, label, main && h("kbd", {}, "↵"));
       })));
-    dialog.addEventListener("close", () => resolve(answer));
     show(dialog);
+    // After it is gone from the page. Until then it keeps the keyboard from going anywhere else.
+    dialog.addEventListener("close", () => resolve(answer));
   });
 }
 

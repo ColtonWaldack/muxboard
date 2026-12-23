@@ -18,3 +18,12 @@ test("case does not matter and every word of the query has to match", () => {
   assert.deepEqual(titles("SPLIT d"), ["Split down"]);
   assert.deepEqual(titles("split pane"), []);
 });
+
+test("letters in order find a title when nothing contains the query, the closest together first", () => {
+  const among = (list: string[], query: string) => search(list.map((title) => ({ title })), query).map((i) => i.title);
+  assert.deepEqual(among(["feat/receipt-ocr", "refactor/parser", "main"], "rcpt"), ["feat/receipt-ocr"]);
+  assert.deepEqual(among(["fix/old-csv-tools", "feat/csv-import"], "csvi"), ["feat/csv-import"]);
+  assert.deepEqual(among(["c--s--v", "cs-v"], "csv"), ["cs-v", "c--s--v"]);
+  assert.deepEqual(among(["c-s-v", "csv"], "csv"), ["csv"], "not when something does contain it");
+  assert.deepEqual(among(["main"], "xyz"), []);
+});

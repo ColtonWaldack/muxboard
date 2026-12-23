@@ -58,7 +58,7 @@ export async function startBrowser(port, scale = 1) {
     } catch {
       return null;
     }
-  }, "the browser");
+  }, "the browser", 30_000);
 
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => Object.assign(socket, { onopen: resolve, onerror: reject }));

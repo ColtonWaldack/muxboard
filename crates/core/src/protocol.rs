@@ -171,7 +171,8 @@ pub enum Request {
     Branches { repo: Id },
     /// Replies with the repo's checkouts that are not open, for choosing one to open.
     Worktrees { repo: Id },
-    /// Adds a worktree and opens it. `start` is typed into its shell once that is ready.
+    /// Opens the worktree of a branch, and adds one if the branch is checked out nowhere. `start`
+    /// is typed into its shell once that is ready, unless it was open already.
     WorktreeCreate {
         repo: Id,
         branch: String,

@@ -128,6 +128,20 @@ pub fn branches(root: &str) -> Result<Branches, String> {
     Ok(found)
 }
 
+/// The branches that are checked out, in the main checkout or a worktree, with the folder. Reads
+/// git's files, as starting git can take seconds on a busy computer. Without a branch it is the
+/// short commit hash.
+pub fn checked_out(root: &str) -> Vec<(String, String)> {
+    let git_dir = Some(Path::new(root).join(".git")).filter(|dir| dir.is_dir()).unwrap_or_else(|| PathBuf::from(root));
+    let linked = std::fs::read_dir(git_dir.join("worktrees")).into_iter().flatten().flatten().filter_map(|entry| {
+        let link = std::fs::read_to_string(entry.path().join("gitdir")).ok()?;
+        let beside = plain(&entry.path().join(native(link.trim(), root)));
+        // This also leaves out those whose folder is gone.
+        checkout(&beside.parent()?.to_string_lossy()).filter(|at| at.linked)
+    });
+    checkout(root).into_iter().chain(linked).filter_map(|at| Some((at.branch?, at.top))).collect()
+}
+
 /// Adds a worktree beside the repo and returns its folder. An existing branch, here or on a
 /// remote, is checked out. Any other name becomes a new branch from `base`.
 pub fn add_worktree(root: &str, branch: &str, base: &str) -> Result<String, String> {

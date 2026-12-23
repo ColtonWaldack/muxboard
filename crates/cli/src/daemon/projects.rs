@@ -180,7 +180,9 @@ impl Daemon {
                     let branches = gitx::branches(&root)?;
                     let current = gitx::checkout(&root).and_then(|at| at.branch).filter(|name| branches.local.contains(name));
                     let current = current.or_else(|| branches.local.first().cloned());
-                    Ok(Some(json!({ "local": branches.local, "remote": branches.remote, "current": current })))
+                    let open = gitx::checked_out(&root).into_iter().map(|(branch, _)| branch);
+                    let open: Vec<String> = open.filter(|name| branches.local.contains(name)).collect();
+                    Ok(Some(json!({ "local": branches.local, "remote": branches.remote, "open": open, "current": current })))
                 };
                 self.apart(work, move |daemon, answer: Answer| daemon.reply(client, id, answer));
             }
@@ -199,13 +201,21 @@ impl Daemon {
             Request::WorktreeCreate { repo, branch, base, start } => {
                 let root = self.root_of(repo)?;
                 let work = move || {
+                    let there = gitx::checked_out(&root).into_iter().find(|(name, _)| name == branch.trim());
+                    if let Some((_, folder)) = there {
+                        return Ok((gitx::checkout(&folder).ok_or("git's worktree is not there")?, None));
+                    }
                     let folder = gitx::add_worktree(&root, branch.trim(), base.trim())?;
                     let at = gitx::checkout(&folder).ok_or("git made no worktree")?;
                     // A mistake in the project file is no reason to go without the worktree.
                     Ok((at, find_project(&folder).ok().flatten()))
                 };
-                self.apart(work, move |daemon, made: Result<_, String>| {
-                    let answer = made.map(|(at, project)| daemon.open_worktree(at, project, start));
+                self.apart(work, move |daemon, made: Result<(Checkout, Option<Found>), String>| {
+                    let answer = made.map(|(at, project)| {
+                        // Nothing is typed into a terminal that was there before.
+                        let open = daemon.model.workspaces.iter().any(|w| same_path(&w.folder, &at.top));
+                        daemon.open_worktree(at, project, start.filter(|_| !open))
+                    });
                     daemon.reply(client, id, answer);
                 });
             }

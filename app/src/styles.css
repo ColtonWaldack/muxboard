@@ -191,6 +191,10 @@ input.in { user-select: text; -webkit-user-select: text; }
 .pick select { appearance: none; padding: 0 32px; text-overflow: ellipsis; }
 .pick .i { position: absolute; top: 9px; left: 10px; color: var(--t3); pointer-events: none; z-index: 1; }
 .pick select + .i { left: auto; right: 10px; }
+.find-branch { position: relative; }
+.fits { position: absolute; z-index: 2; left: 0; right: 0; top: calc(100% + 4px); max-height: 186px; padding: 5px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--r); box-shadow: var(--shadow); }
+.fits small { margin-left: auto; padding-left: 12px; }
+.fits kbd { margin-left: 10px; }
 .dlg .help { margin-top: 6px; font-size: 12px; color: var(--t3); }
 .dlg .problem { color: var(--t1); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .dlg .problem:not(:empty) { margin-top: 16px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r); }

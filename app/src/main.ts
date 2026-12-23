@@ -357,10 +357,10 @@ function newWorktree(repo: Repo): void {
   const near = workspace?.repo === repo.id ? workspace : model?.workspaces.find((w) => w.repo === repo.id);
   if (!near) return;
   const branches = backend.request<Branches>({ type: "branches", repo: repo.id });
-  askNewWorktree(repo, home, config.start, branches, async (wanted) => {
+  askNewWorktree(repo, home, config.start, branches, async ({ open, ...wanted }) => {
     // A mistake in the project file is worth knowing, but the worktree can do without it.
     let mistake: unknown = null;
-    const found = await projectOf(near).catch((error) => void (mistake = error));
+    const found = open ? null : await projectOf(near).catch((error) => void (mistake = error));
     const steps = found && (found.project.worktree.setup !== null || found.project.worktree.layout.length > 0);
     const asked = steps && !found.trusted;
     if (asked && (await approve(near, found, "Create without them")) === null) return false;

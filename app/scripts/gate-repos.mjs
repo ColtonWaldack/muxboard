@@ -70,13 +70,15 @@ await gate(async () => {
 
   await check("the dialog says what a branch name will do", async () => {
     await page.press("ctrl+shift+n");
-    await page.until(`${title} === "New worktree in app"`, "the dialog");
+    await page.until(`${title} === "New worktree in app"`, "the dialog", 30_000);
     await page.until(`document.activeElement === ${branchField}`, "the branch field with the keyboard");
     await page.until("document.querySelector('dialog select').value === 'main' && !document.querySelector('dialog select').disabled", "the current branch as the base");
     await page.type("side");
     await page.until("document.querySelector('dialog select').disabled && document.querySelector('dialog .help').textContent.includes('already exists')", "a hint about the existing branch");
     await page.type("/ocr v2");
     await page.until("document.querySelector('dialog .path').textContent.endsWith('side-ocr-v2')", "the folder");
+    await page.press("enter");
+    await page.until(`${title} === "Create a new branch named side/ocr v2?"`, "the question about a new branch");
     await page.press("enter");
     await page.until("document.querySelector('dialog .problem').textContent.includes('not a valid branch name')", "git's complaint");
     await page.press("escape");
@@ -86,7 +88,7 @@ await gate(async () => {
   const fromFolder = async () => {
     await page.hover(await page.middle(".folder"));
     await page.click('.folder [data-tool="branch"]');
-    await page.until(`document.activeElement === ${branchField} && !document.querySelector('dialog select').disabled`, "the dialog");
+    await page.until(`document.activeElement === ${branchField} && !document.querySelector('dialog select').disabled`, "the dialog", 30_000);
   };
   let worktree;
   const folder = join(root, "app.worktrees", "feat-ocr");
@@ -94,12 +96,54 @@ await gate(async () => {
     await fromFolder();
     await page.type("feat/ocr");
     await page.press("enter");
-    await page.until("document.querySelector('.ws.on .name').textContent === 'feat/ocr' && !document.querySelector('dialog')", "the new row, selected");
+    await page.until(`${title} === "Create a new branch named feat/ocr?" && document.querySelector('dialog:last-of-type p').textContent === "It starts from main."`, "the question");
+    await page.press("escape");
+    await page.until(`${title} === "New worktree in app" && document.activeElement === ${branchField} && ${branchField}.value === "feat/ocr"`, "the dialog again, as it was");
+    if (existsSync(folder)) throw new Error("it was created without a yes");
+    await page.press("enter");
+    await page.until(`${title}.startsWith("Create a new branch")`, "the question again");
+    await page.press("enter");
+    await page.until("document.querySelector('.ws.on .name').textContent === 'feat/ocr' && !document.querySelector('dialog')", "the new row, selected", 40_000);
     worktree = await front();
     if (!existsSync(join(folder, "file.txt"))) throw new Error("no files in the worktree");
     await shows(worktree, prompt, 30_000);
     await runs(worktree, "in-the", "-worktree");
     await page.until(`/app.worktrees.feat-ocr$/.test(${header(worktree)})`, "its folder in the header");
+  });
+
+  await check("part of a branch's name finds it, Tab fills it in, and Enter goes there", async () => {
+    const list = "[...document.querySelectorAll('#wt-list:not([hidden]) .pi')].map((row) => row.firstChild.textContent).join(' ')";
+    const marked = "document.querySelector('#wt-list:not([hidden]) .pi.on')?.firstChild.textContent";
+    const rows = await page.eval("document.querySelectorAll('.ws').length");
+    await page.press("ctrl+alt+2"); // The repo's own tab.
+    await page.until("document.querySelector('.ws.on .name').textContent === 'main'", "the main checkout in front");
+    await page.press("ctrl+shift+n");
+    await page.until("!document.querySelector('dialog select').disabled", "the branches", 30_000);
+    await page.type("fcr"); // Letters in order are enough.
+    await page.until(`${marked} === "feat/ocr"`, "a branch that fits");
+    await page.press("tab");
+    await page.until(`${branchField}.value === "feat/ocr" && document.activeElement === ${branchField} && !${list}`, "the whole name, and no list");
+    await page.until("document.querySelector('dialog .help').textContent.includes('already has a worktree')", "what Enter will do");
+    await page.press("enter");
+    await page.until("document.querySelector('.ws.on .name').textContent === 'feat/ocr' && !document.querySelector('dialog')", "the tab it has");
+    if (await page.eval("document.querySelectorAll('.ws').length") !== rows) throw new Error("it opened another tab");
+    if (await front() !== worktree) throw new Error("another terminal is in front");
+
+    await page.press("ctrl+shift+n");
+    await page.until("!document.querySelector('dialog select').disabled", "the branches", 30_000);
+    await page.press("down");
+    await page.until(`${list}.includes("side")`, "all branches");
+    await page.press("escape");
+    await page.until(`!${list} && ${title} === "New worktree in app"`, "the dialog without the list");
+    await page.type("m");
+    await page.until(`${marked} === "main"`, "main");
+    // The arrows choose, and then Enter alone is enough.
+    await page.press("up");
+    await page.press("down");
+    await page.press("enter");
+    await page.until("document.querySelector('.ws.on .name').textContent === 'main' && !document.querySelector('dialog')", "the main checkout");
+    await page.press("ctrl+alt+3");
+    await page.until(`muxboard.front() === ${worktree}`, "the worktree again");
   });
 
   await check("project commands wait for approval, then run in a tab of their own", async () => {
@@ -147,12 +191,14 @@ await gate(async () => {
     await page.click(".group:nth-child(2) .ws");
     await page.until(`muxboard.front() === ${shell}`, "the main folder in front");
     await page.press("ctrl+shift+n");
-    await page.until(`document.activeElement === ${branchField} && !document.querySelector('dialog select').disabled`, "the dialog");
+    await page.until(`document.activeElement === ${branchField} && !document.querySelector('dialog select').disabled`, "the dialog", 30_000);
     await page.type("second");
+    await page.press("enter");
+    await page.until(`${title}.startsWith("Create a new branch")`, "the question about a new branch");
     await page.press("enter");
     await page.until(`${title}?.startsWith("Approve")`, "the question");
     await choose("Approve");
-    await page.until("document.querySelector('.ws.on .name').textContent === 'second' && !document.querySelector('dialog')", "the new row");
+    await page.until("document.querySelector('.ws.on .name').textContent === 'second' && !document.querySelector('dialog')", "the new row", 40_000);
     await until(() => git("tag").includes("set-up-2"), "the setup to run", 30_000);
     await page.eval(`void muxboard.closeTab()`);
     await choose("Close tab");

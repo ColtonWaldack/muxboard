@@ -32,9 +32,9 @@ Sort your work into folders you name. Drag tabs between them, rename anything wi
 <tr>
 <td width="36%" valign="top">
 <h3>A worktree per task</h3>
-One dialog makes a git worktree, runs your setup command, lays out the panes and starts Claude Code or Codex in it, so agents stop stepping on each other's files. Branches are never deleted.
+Type a few letters of a branch, press Tab to take it and Enter to go there. If it has no worktree yet, muxboard makes one, runs your setup command, lays out the panes and starts Claude Code or Codex in it. A new name asks before it creates the branch. Branches are never deleted.
 </td>
-<td><img src="docs/media/worktree.gif" alt="A new worktree is made for a branch, with Claude Code in one pane and the tests in another. Then the command palette finds the project's test command." /></td>
+<td><img src="docs/media/worktree.gif" alt="Four letters find a branch and Tab fills it in. Its worktree opens with Claude Code in one pane and the tests in another. Then the command palette finds the project's test command." /></td>
 </tr>
 </table>
 
@@ -118,7 +118,7 @@ The idea comes from cmux. muxboard shares no code with it and is not affiliated 
 | New tab, next, previous | Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab | ⌘T, ⌃Tab, ⌃⇧Tab |
 | Split right, split down, close pane | Alt+Shift+=, Alt+Shift+-, Ctrl+Shift+W | ⌘D, ⌘⇧D, ⌘W |
 | Move between panes | Alt+arrows | ⌥⌘ arrows |
-| Open project, new worktree | Ctrl+Shift+O, Ctrl+Shift+N | ⌘O, ⌘⇧N |
+| Open project, go to a branch or start a new one | Ctrl+Shift+O, Ctrl+Shift+N | ⌘O, ⌘⇧N |
 
 <details>
 <summary>All the others</summary>

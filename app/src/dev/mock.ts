@@ -131,7 +131,7 @@ const text: Record<Id, string[]> = {
 const mode = new URLSearchParams(location.search);
 const answers: Record<string, unknown> = {
   settings: { config: { ...DEFAULT_CONFIG, start: [{ name: "Claude Code", command: "claude" }, { name: "Codex", command: "codex" }] }, mistake: null, notice: null },
-  branches: { local: ["feat/csv-import", "main", "fix/rounding-errors"], remote: ["origin/main"], current: "main" },
+  branches: { local: ["feat/csv-import", "main", "fix/rounding-errors"], remote: ["origin/main", "origin/feat/receipt-ocr"], open: ["main", "feat/csv-import", "fix/rounding-errors"], current: "main" },
   project: {
     content: "", trusted: false, project: {
       commands: [

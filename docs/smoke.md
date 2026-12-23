@@ -34,6 +34,7 @@ Use a repo you can throw away for the worktree part.
 - [ ] The same with Codex. It asks you to approve the hooks with `/hooks` first.
 
 **Worktrees**
+- [ ] Ctrl+Shift+N (⌘⇧N), a few letters of a branch, Tab, Enter: its worktree opens. The same again goes back to it.
 - [ ] Make a worktree from the ⋯ beside a repo's folder, starting Claude Code in it. Close its tab, find it again with "Open worktree…", then remove it.
 
 **After an update**
