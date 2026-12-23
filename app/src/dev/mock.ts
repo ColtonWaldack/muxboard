@@ -1,0 +1,137 @@
+// The scene from the mockups, for looking at the interface without a daemon. Requests are
+// accepted and ignored, apart from attaching to a pane, which prints that pane's text.
+// Options in the page address: &platform=macos|windows
+
+import type { Id, Model, Pane, PaneState, Tab, Tree, Workspace } from "../model.ts";
+import type { Backend, Handlers } from "../wire.ts";
+import { browserWindow } from "./window.ts";
+
+const HOME = "/Users/sam";
+const LEDGER = `${HOME}/code/ledger-api.worktrees/csv-import`;
+const MIN = 60_000;
+const now = Date.now();
+
+const panes: Pane[] = [];
+let nextId = 100;
+
+function pane(running: string, cwd: string, state: PaneState = { state: "idle" }): Id {
+  const id = nextId++;
+  panes.push({ id, command: ["zsh"], cwd, branch: null, running, exit_code: null, ...state } as Pane);
+  return id;
+}
+
+function tab(name: string, layout: Tree, focused_pane: Id): Tab {
+  return { id: nextId++, name, layout, focused_pane };
+}
+
+const leaf = (id: Id): Tree => ({ type: "leaf", pane: id });
+
+function workspace(repo: Id, branch: string, tabs: Tab[], statuses: Record<string, string> = {}): Workspace {
+  return {
+    id: nextId++, repo, folder: `${HOME}/code/${branch}`, branch,
+    is_worktree: branch !== "main", tabs, active_tab: tabs[0].id, statuses,
+  };
+}
+
+function simple(repo: Id, branch: string, running: string, state?: PaneState): Workspace {
+  const id = pane(running, `${HOME}/code/${branch}`, state);
+  return workspace(repo, branch, [tab("1", leaf(id), id)]);
+}
+
+const main = simple(1, "main", "zsh");
+const agent = pane("claude", LEDGER);
+const tests = pane("cargo", LEDGER);
+const migration = pane("claude", `${LEDGER}/migrations`,
+  { state: "needs", kind: "permission", text: "Claude needs your permission to use Bash", since: now - 1.2 * MIN });
+const agents = tab("agents", {
+  type: "split", dir: "right", ratio: 0.55, a: leaf(agent),
+  b: { type: "split", dir: "down", ratio: 0.5, a: leaf(tests), b: leaf(migration) },
+}, agent);
+const server = pane("npm run dev", LEDGER);
+const csv = workspace(1, "feat/csv-import", [agents, tab("servers", leaf(server), server)], { tests: "1 test failing" });
+
+const model: Model = {
+  repos: [
+    { id: 1, root: `${HOME}/code/ledger-api`, name: "ledger-api" },
+    { id: 2, root: `${HOME}/code/storefront-web`, name: "storefront-web" },
+    { id: 3, root: `${HOME}/code/infra`, name: "infra" },
+  ],
+  workspaces: [
+    main,
+    csv,
+    simple(1, "fix/rounding-errors", "claude", { state: "working", since: now - 14.5 * MIN }),
+    simple(2, "main", "npm run dev"),
+    simple(2, "feat/checkout-redesign", "claude",
+      { state: "needs", kind: "done", text: "Claude is waiting for your input", since: now - 12.5 * MIN }),
+    simple(2, "chore/upgrade-vite", "codex", { state: "working", since: now - 3.5 * MIN }),
+    simple(3, "main", "ssh"),
+  ],
+  panes,
+  next_id: nextId,
+};
+
+const E = "\x1b[";
+const dim = (s: string) => `${E}90m${s}${E}0m`;
+const bold = (s: string) => `${E}1m${s}${E}0m`;
+const green = (s: string) => `${E}32m${s}${E}0m`;
+const red = (s: string) => `${E}31m${s}${E}0m`;
+const blue = (s: string) => `${E}34m${s}${E}0m`;
+const added = (s: string) => `${E}48;2;36;49;42m${E}32m${s}${E}K${E}0m`;
+const removed = (s: string) => `${E}48;2;51;36;36m${E}31m${s}${E}K${E}0m`;
+
+const text: Record<Id, string[]> = {
+  [agent]: [
+    `${dim(">")} Add CSV import for bank statements. Dedupe on date, amount and payee.`, "",
+    `${green("●")} I'll start with the row parser, then wire dedupe into the import command.`, "",
+    `${green("●")} ${bold("Read")}(src/import/mod.rs)`, dim("  └ 212 lines"), "",
+    `${green("●")} ${bold("Update")}(src/import/csv.rs)`, dim("  └ Added 3 lines, removed 1"),
+    `${dim("     58 ")}  fn parse_row(record: &StringRecord) -> Result<Txn> {`,
+    removed("     59 -     let amount = record[2].parse::<f64>()?;"),
+    added("     59 +     let amount = Decimal::from_str(record[2].trim())?;"),
+    added("     60 +     let payee = normalise_payee(&record[3]);"),
+    `${dim("     61 ")}      Ok(Txn { date, amount, payee })`, "",
+    `${green("●")} The dedupe key is (date, amount, payee). Two coffees on the same day for`,
+    "  the same amount would collapse into one, so I'm adding the statement row",
+    "  number as a tiebreaker.", "",
+    `${blue("✻")} Wiring dedupe into the import command… ${dim("(2m 14s · esc to interrupt)")}`, "",
+    `${dim(">")} `,
+  ],
+  [tests]: [
+    `${dim("$")} cargo watch -x "test import"`, dim("[Running 'cargo test import']"),
+    `${green("   Compiling")} ledger-api v0.4.2`, `${green("    Finished")} test profile in 6.41s`, "",
+    "running 3 tests",
+    `test import::csv::parses_quoted_fields ... ${green("ok")}`,
+    `test import::dedupe::same_day_same_amount ... ${red("FAILED")}`,
+    `test import::dedupe::drops_exact_repeat ... ${green("ok")}`, "",
+    `test result: ${red("FAILED")}. 2 passed; 1 failed`, dim("[Watching for changes]"),
+  ],
+  [migration]: [
+    `${green("●")} The migration is written. I need to run it against the dev`, "  database before the import tests can pass.", "",
+    bold("Bash command"), "", "  sqlx migrate run --database-url $DEV_DATABASE_URL", dim("  Apply 0007_import_batches.sql"), "",
+    "Do you want to proceed?", blue("❯ 1. Yes"), "  2. Yes, and don't ask again for sqlx commands in this folder",
+    `  3. No, and tell Claude what to do differently ${dim("(esc)")}`,
+  ],
+};
+
+let handlers: Handlers | null = null;
+
+export const backend: Backend = {
+  ...browserWindow,
+  settings: async () => ({
+    home: HOME,
+    platform: new URLSearchParams(location.search).get("platform") ?? "windows",
+    keymap: {},
+    notice: null,
+  }),
+  connect: async (h) => void (handlers = h),
+  async request<T>(request: { type: string } & Record<string, unknown>) {
+    if (request.type === "subscribe") handlers?.onModel(structuredClone(model));
+    if (request.type === "attach") {
+      const id = request.pane as Id;
+      handlers?.onOutput(id, new TextEncoder().encode((text[id] ?? [`${dim("$")} `]).join("\r\n")), false);
+    }
+    return undefined as T;
+  },
+  write() {},
+};
+if (!localStorage.getItem("selected")) localStorage.setItem("selected", String(csv.id));

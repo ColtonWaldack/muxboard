@@ -1,11 +1,13 @@
 // The daemon's model as it arrives in JSON. Mirrors crates/core/src/model.rs.
 
 export type Id = number;
+export type Dir = "right" | "down";
 
-export type Node =
-  | { type: "split"; dir: "right" | "down"; ratio: number; a: Node; b: Node }
+export type Tree =
+  | { type: "split"; dir: Dir; ratio: number; a: Tree; b: Tree }
   | { type: "leaf"; pane: Id };
 
+/** `since` is Unix time in milliseconds. */
 export type PaneState =
   | { state: "idle" }
   | { state: "working"; since: number }
@@ -20,12 +22,13 @@ export type Pane = PaneState & {
   exit_code: number | null;
 };
 
-export type Tab = { id: Id; name: string; layout: Node; focused_pane: Id };
+export type Tab = { id: Id; name: string; layout: Tree; focused_pane: Id };
 
 export type Workspace = {
   id: Id;
   repo: Id;
   folder: string;
+  branch: string | null;
   is_worktree: boolean;
   tabs: Tab[];
   active_tab: Id;

@@ -9,4 +9,6 @@ tauri-build = "2.8"
 
 [dependencies]
 muxboard-core = { path = "../../crates/core" }
+serde_json = "1"
 tauri = "2.13"
+tauri-plugin-dialog = "2.9"

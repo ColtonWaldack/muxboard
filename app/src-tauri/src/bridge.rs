@@ -30,6 +30,11 @@ fn pack(kind: u8, pane: Id, data: &[u8]) -> Vec<u8> {
 /// `channel`: control messages as JSON, terminal bytes as binary.
 #[tauri::command(async)]
 pub fn connect(channel: Channel<InvokeResponseBody>, bridge: State<'_, Bridge>) -> Result<(), String> {
+    // The page was reloaded: say goodbye on the old connection so the daemon and the old
+    // reader thread both let go of it.
+    if let Some(mut old) = bridge.writer.lock().unwrap().take() {
+        let _ = write_frame(&mut old, &Frame::control(&Envelope { id: 0, request: Request::Bye }));
+    }
     let dir = paths::data_dir();
     let stream = crate::launch::connect_or_start(&dir).map_err(|err| err.to_string())?;
     let (reader, mut writer) = Half::pair(stream);
@@ -47,7 +52,11 @@ pub fn connect(channel: Channel<InvokeResponseBody>, bridge: State<'_, Bridge>) 
     *bridge.writer.lock().unwrap() = Some(writer);
 
     std::thread::spawn(move || {
+        let goodbye = Frame::control(&ServerMsg::Bye);
         while let Ok(frame) = read_frame(&mut reader) {
+            if frame == goodbye {
+                return;
+            }
             let body = match frame {
                 Frame::Control(json) => InvokeResponseBody::Json(json),
                 Frame::Output { pane, data } => InvokeResponseBody::Raw(pack(KIND_OUTPUT, pane, &data)),
