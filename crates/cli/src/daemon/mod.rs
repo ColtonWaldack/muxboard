@@ -3,6 +3,7 @@
 
 mod clients;
 mod ptys;
+mod store;
 
 use muxboard_core::ipc::{self, Client};
 use muxboard_core::model::{Id, Model};
@@ -21,6 +22,8 @@ const STARTUP_GRACE: Duration = Duration::from_secs(30);
 /// Model snapshots go out at most this often.
 const PUSH_INTERVAL: Duration = Duration::from_millis(16);
 const IDLE_TICK: Duration = Duration::from_millis(250);
+/// The state file is written once the model has been quiet for this long.
+const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 pub enum Msg {
     Connected { client: u64, out: SyncSender<Frame> },
@@ -45,8 +48,9 @@ struct PaneRt {
 }
 
 struct Daemon {
-    #[allow(dead_code)]
     dir: PathBuf,
+    /// When the model last changed, if that change has not been saved yet.
+    unsaved: Option<Instant>,
     model: Model,
     panes: HashMap<Id, PaneRt>,
     clients: HashMap<u64, ClientState>,
@@ -72,9 +76,14 @@ pub fn run() -> io::Result<()> {
     let listener = ipc::listen(&dir)?;
     let (events, rx) = mpsc::channel();
     clients::accept_loop(listener, events.clone());
-    let daemon = Daemon {
+    let (model, notice) = store::load(&dir);
+    if let Some(notice) = notice {
+        eprintln!("muxboard daemon: {notice}");
+    }
+    let mut daemon = Daemon {
         dir,
-        model: Model::default(),
+        unsaved: None,
+        model,
         panes: HashMap::new(),
         clients: HashMap::new(),
         events,
@@ -84,6 +93,10 @@ pub fn run() -> io::Result<()> {
         model_dirty: false,
         last_push: Instant::now(),
     };
+    // Give every restored pane a fresh process.
+    if !daemon.model.panes.is_empty() {
+        daemon.changed();
+    }
     daemon.run(rx);
     Ok(())
 }
@@ -99,14 +112,15 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
-/// The folder to start a pane in: the one asked for if it still exists, else the home folder.
-fn usable_dir(wanted: &str) -> PathBuf {
-    let wanted = PathBuf::from(wanted);
-    if wanted.is_dir() {
-        return wanted;
-    }
+fn home_dir() -> PathBuf {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
     home.map(PathBuf::from).filter(|dir| dir.is_dir()).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The folder to start a pane in: its own if that still exists, else its workspace's folder,
+/// else the home folder.
+fn start_dir(cwd: &str, workspace_folder: &str) -> PathBuf {
+    [cwd, workspace_folder].into_iter().map(PathBuf::from).find(|dir| dir.is_dir()).unwrap_or_else(home_dir)
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -116,18 +130,27 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 impl Daemon {
     fn run(mut self, rx: Receiver<Msg>) {
         while !self.stopping && !self.should_exit() {
-            let wait = match self.model_dirty {
-                true => PUSH_INTERVAL.saturating_sub(self.last_push.elapsed()),
-                false => IDLE_TICK,
-            };
+            let mut wait = IDLE_TICK;
+            if self.model_dirty {
+                wait = wait.min(PUSH_INTERVAL.saturating_sub(self.last_push.elapsed()));
+            }
+            if let Some(changed) = self.unsaved {
+                wait = wait.min(SAVE_DELAY.saturating_sub(changed.elapsed()));
+            }
             match rx.recv_timeout(wait) {
                 Ok(msg) => self.handle(msg),
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => break,
             }
             if self.model_dirty && self.last_push.elapsed() >= PUSH_INTERVAL {
                 self.push_model();
             }
+            if self.unsaved.is_some_and(|changed| changed.elapsed() >= SAVE_DELAY) {
+                self.save();
+            }
+        }
+        if self.unsaved.is_some() {
+            self.save();
         }
     }
 
@@ -175,7 +198,7 @@ impl Daemon {
                 }
                 if let Some(pane) = self.model.panes.get_mut(&pane) {
                     pane.exit_code = Some(code);
-                    self.model_dirty = true;
+                    self.touch();
                 }
             }
         }
@@ -270,7 +293,7 @@ impl Daemon {
                     return Err("the pane is still running".into());
                 }
                 self.start(pane, rt.ring);
-                self.model_dirty = true;
+                self.touch();
                 Ok(None)
             }
             Request::SetRatio { tab, path, ratio } => {
@@ -287,12 +310,25 @@ impl Daemon {
         }
     }
 
+    /// Marks the model as changed: subscribers get a snapshot and the state file gets saved.
+    fn touch(&mut self) {
+        self.model_dirty = true;
+        self.unsaved = Some(Instant::now());
+    }
+
+    fn save(&mut self) {
+        self.unsaved = None;
+        if let Err(err) = store::save(&self.dir, &self.model) {
+            eprintln!("muxboard daemon: could not save the layout: {err}");
+        }
+    }
+
     /// Finishes a request that changes the model without adding or removing panes.
     fn done(&mut self, happened: bool, otherwise: &str) -> Answer {
         if !happened {
             return Err(otherwise.to_string());
         }
-        self.model_dirty = true;
+        self.touch();
         Ok(None)
     }
 
@@ -303,19 +339,21 @@ impl Daemon {
         for pane in new {
             self.start(pane, Ring::new(REPLAY_BYTES));
         }
-        self.model_dirty = true;
+        self.touch();
     }
 
     /// Starts the process for a pane that is in the model. A failure is written into the pane.
     fn start(&mut self, pane: Id, ring: Ring) {
         let Some((workspace, _)) = self.model.locate(pane) else { return };
+        let folder = self.model.workspaces.iter().find(|w| w.id == workspace).map(|w| w.folder.clone());
+        let folder = folder.unwrap_or_default();
         let Some(spec) = self.model.panes.get_mut(&pane) else { return };
         let mut env = vec![("MUXBOARD_PANE", pane.to_string()), ("MUXBOARD_WORKSPACE", workspace.to_string())];
         if cfg!(unix) {
             env.push(("TERM", "xterm-256color".to_string()));
             env.push(("COLORTERM", "truecolor".to_string()));
         }
-        let started = Pty::spawn(pane, &spec.command, &usable_dir(&spec.cwd), &env, self.events.clone());
+        let started = Pty::spawn(pane, &spec.command, &start_dir(&spec.cwd, &folder), &env, self.events.clone());
         spec.exit_code = started.as_ref().err().map(|_| -1);
         let (pty, failure) = match started {
             Ok(pty) => (Some(pty), None),
@@ -378,5 +416,34 @@ impl Daemon {
 
     fn drop_client(&mut self, client: u64) {
         self.clients.remove(&client);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mb-daemon-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_pane_starts_in_its_own_folder_when_that_exists() {
+        let own = temp_dir("own");
+        let workspace = temp_dir("own-ws");
+        assert_eq!(start_dir(&own.to_string_lossy(), &workspace.to_string_lossy()), own);
+    }
+
+    #[test]
+    fn a_missing_folder_falls_back_to_the_workspace_folder() {
+        let workspace = temp_dir("fallback-ws");
+        assert_eq!(start_dir("/no/such/folder/muxboard", &workspace.to_string_lossy()), workspace);
+    }
+
+    #[test]
+    fn with_both_missing_a_pane_starts_in_the_home_folder() {
+        assert_eq!(start_dir("/no/such/folder/a", "/no/such/folder/b"), home_dir());
     }
 }
