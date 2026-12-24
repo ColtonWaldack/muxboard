@@ -90,8 +90,13 @@ pub fn change(dir: &Path, changes: Map<String, Value>) -> Result<(), String> {
     settings.extend(changes);
     Config::deserialize(&settings).map_err(|err| format!("{FILE} was not changed: {err}"))?;
     let text = serde_json::to_string_pretty(&settings).map_err(|err| err.to_string())?;
-    // Written in place, because it can be a link to where someone keeps their settings.
-    std::fs::write(&file, text).map_err(|err| format!("{FILE} could not be written: {err}"))
+    // It can be a link to where someone keeps their settings, which has to stay one.
+    let file = file.canonicalize().unwrap_or(file);
+    let new = file.with_extension("json.new");
+    // In one step, so that nobody ever finds half of it.
+    std::fs::write(&new, text)
+        .and_then(|()| std::fs::rename(&new, &file))
+        .map_err(|err| format!("{FILE} could not be written: {err}"))
 }
 
 /// Makes sure there is a settings file, with the defaults to start from. Returns its path.
@@ -188,6 +193,40 @@ mod tests {
             assert!(change(&dir, changes(wanted)).is_err_and(|why| why.contains(FILE)), "{name}");
             assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), before);
         }
+    }
+
+    #[test]
+    fn whoever_reads_the_file_during_a_change_sees_all_of_it() {
+        let dir = dir_with("change-whole", Some(r#"{"font_size":16}"#));
+        let file = dir.join(FILE);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    // Windows can refuse to open it for a moment, but not show a part of it.
+                    if let Ok(text) = std::fs::read_to_string(&file) {
+                        assert!(serde_json::from_str::<Value>(&text).is_ok(), "read {text:?}");
+                    }
+                }
+            });
+            for size in 0..300 {
+                change(&dir, changes(&format!(r#"{{"font_size":{}}}"#, 10 + size % 20))).unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            reader.join().unwrap();
+        });
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing is left beside it");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_to_the_settings_stays_a_link() {
+        let dir = dir_with("change-link", None);
+        let kept = dir_with("change-link-kept", Some("{}"));
+        std::os::unix::fs::symlink(kept.join(FILE), dir.join(FILE)).unwrap();
+        change(&dir, changes(r#"{"font_size":16}"#)).unwrap();
+        assert!(dir.join(FILE).is_symlink());
+        assert_eq!(load(&kept).0.font_size, 16.0);
     }
 
     #[test]

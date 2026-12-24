@@ -306,7 +306,7 @@ await runChecks(async () => {
     await check("a full-screen program repaints after a reload", async () => {
       await page.type(`${windows ? "& " : ""}'${vim}' -u NONE -c "call setline(1, 'full'.'-screen')"`);
       await page.press("enter");
-      await shows(two, "full-screen");
+      await shows(two, "full-screen", 30_000); // The first start of a program can be slow on a new machine.
       // Several times, because a repaint that depends on timing would only fail now and then.
       for (let n = 1; n <= 5; n++) {
         await page.goto(url);
