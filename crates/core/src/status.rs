@@ -1,6 +1,7 @@
 //! What the sidebar and the headers say about the model.
 
 use crate::model::{base_name, Folder, Id, Model, NeedKind, Pane, PaneState, Tab, Workspace};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowState {
@@ -60,7 +61,7 @@ pub fn row(model: &Model, tab: Id, now: u64) -> Option<Row> {
     let (workspace, found) = place(model, tab)?;
     let panes = panes(model, found);
     let name = model.title(tab);
-    let at = workspace.branch.clone().unwrap_or_else(|| base_name(&workspace.folder));
+    let at = place_name(workspace);
     // Where it is, unless that is already its title.
     let and = |text: String| if at == name { text } else { format!("{text} · {at}") };
     let oldest = |wanted: &dyn Fn(&PaneState) -> Option<u64>| {
@@ -121,6 +122,59 @@ pub fn next_waiting(model: &Model, front: Option<Id>) -> Option<Id> {
     waiting.min().map(|(.., pane)| pane)
 }
 
+/// Longest a need can have waited and still be news.
+const FRESH: u64 = 5_000;
+
+/// What to say on the desktop about a pane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct News {
+    pub pane: Id,
+    pub title: String,
+    pub body: String,
+}
+
+/// What to say about panes that have just come to need the user. Remembers them in `told`.
+pub fn news(model: &Model, told: &mut HashSet<(Id, u64)>, now: u64) -> Vec<News> {
+    let mut news = vec![];
+    for tab in order(model) {
+        let Some((_, found)) = place(model, tab) else { continue };
+        for pane in panes(model, found) {
+            let PaneState::Needs { since, .. } = pane.state else { continue };
+            if now.saturating_sub(since) > FRESH || !told.insert((pane.id, since)) {
+                continue;
+            }
+            let title = model.title(tab);
+            let title = folder_of(model, tab).map_or(title.clone(), |folder| format!("{} / {title}", folder.name));
+            news.push(News { pane: pane.id, title, body: need_text(pane) });
+        }
+    }
+    news
+}
+
+/// The branch or folder that a workspace is.
+pub fn place_name(workspace: &Workspace) -> String {
+    workspace.branch.clone().unwrap_or_else(|| base_name(&workspace.folder))
+}
+
+/// The panes of some tabs in which something still runs.
+pub fn running<'a>(model: &'a Model, tabs: &[Id]) -> Vec<&'a Pane> {
+    let found = tabs.iter().filter_map(|tab| place(model, *tab)).flat_map(|(_, tab)| panes(model, tab));
+    found.filter(|pane| !pane.dormant && pane.exit_code.is_none()).collect()
+}
+
+/// A path with the home folder written as `~`, and one inside WSL as its name there.
+pub fn display_path(path: &str, home: &str) -> String {
+    if let Some(inside) = path.strip_prefix(r"\\wsl.localhost\") {
+        let (name, rest) = inside.split_once('\\').unwrap_or((inside, ""));
+        return format!("{name}:/{}", rest.replace('\\', "/"));
+    }
+    let same = |start: &str| if home.contains(':') { start.eq_ignore_ascii_case(home) } else { start == home };
+    match path.split_at_checked(home.len()) {
+        Some((start, rest)) if !home.is_empty() && same(start) && (rest.is_empty() || rest.starts_with(['/', '\\'])) => format!("~{rest}"),
+        _ => path.to_string(),
+    }
+}
+
 /// The tab to show after a change: the same one, or if it is gone the one listed closest to it.
 pub fn nearest(before: &[Id], after: &[Id], selected: Id) -> Option<Id> {
     if after.contains(&selected) {
@@ -179,7 +233,7 @@ pub fn command_name(line: &str) -> String {
     name.map(|name| without_exe(&base_name(&name))).filter(|name| !name.is_empty()).unwrap_or_else(|| line.to_string())
 }
 
-fn wait_text(now: u64, since: u64) -> String {
+pub fn wait_text(now: u64, since: u64) -> String {
     match now.saturating_sub(since) / 60_000 {
         0 => "now".to_string(),
         minutes @ 1..=59 => format!("{minutes}m"),
@@ -309,6 +363,37 @@ mod tests {
         assert_eq!(cwd, "/c");
         assert_eq!(folder_with(Some(longest)).unwrap().1, "/b");
         assert_eq!(next_waiting(&Model::default(), None), None);
+    }
+
+    #[test]
+    fn a_pane_that_has_just_come_to_need_you_is_announced_once() {
+        let mut m = Model::default();
+        let tabs = [("/a", needs(0, "Allow Bash?")), ("/b", done(0)), ("/c", needs(9, "old news")), ("/d", working(0))]
+            .map(|(folder, state)| open(&mut m, folder, &[state]));
+        let folder = m.new_folder("Reviews");
+        m.move_tab(tabs[0], Some(folder), 0);
+        m.rename_tab(tabs[0], "Export");
+        let mut told = HashSet::new();
+        let said: Vec<_> = news(&m, &mut told, NOW).into_iter().map(|one| (one.title, one.body)).collect();
+        let say = |title: &str, body: &str| (title.to_string(), body.to_string());
+        assert_eq!(said, [say("Reviews / Export", "Allow Bash?"), say("b", "Waiting for you")]);
+        assert!(news(&m, &mut told, NOW).is_empty());
+    }
+
+    #[test]
+    fn paths_under_the_home_folder_are_shortened() {
+        for (path, home, shown) in [
+            ("/home/me/code", "/home/me", "~/code"),
+            ("/home/me", "/home/me", "~"),
+            ("/home/melissa", "/home/me", "/home/melissa"),
+            ("/Home/me/x", "/home/me", "/Home/me/x"),
+            (r"c:\users\Me\x", r"C:\Users\me", r"~\x"),
+            (r"D:\x", r"C:\Users\me", r"D:\x"),
+            (r"\\wsl.localhost\Ubuntu\home\x", r"C:\Users\me", "Ubuntu:/home/x"),
+            ("/x", "", "/x"),
+        ] {
+            assert_eq!(display_path(path, home), shown, "{path}");
+        }
     }
 
     #[test]

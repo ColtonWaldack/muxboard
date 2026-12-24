@@ -6,7 +6,7 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 /// As WCAG asks for text of this size.
 const READABLE: f64 = 4.5;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Theme {
     pub foreground: Rgb,
     pub background: Rgb,

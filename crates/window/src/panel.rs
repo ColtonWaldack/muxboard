@@ -1,40 +1,20 @@
 //! The panel at the left: an outline of the folders with their terminals, then those in no folder.
 
-use crate::board::Board;
-use crate::look::Look;
-use anyhow::Result;
+use crate::board::{Board, MAC};
+use crate::field::{Field, FieldEvent};
+use crate::ui::{hint, icon, key_cap, px, sheet, Named as _, Slip};
 use gpui::{prelude::*, *};
+use muxboard_core::keymap::Action;
 use muxboard_core::model::{Folder, FolderColor, Id};
 use muxboard_core::protocol::Request;
 use muxboard_core::status::{self, Row, RowState, Section};
 use serde_json::json;
 
-const WIDTH: Pixels = px(296.0);
-const ROW: Pixels = px(28.0);
-const GAP: Pixels = px(1.0);
+const WIDTH: f32 = 296.0;
+const ROW: f32 = 28.0;
+const GAP: f32 = 1.0;
 /// The longest name anything can have.
 const NAME: usize = 80;
-
-pub struct Icons;
-
-macro_rules! icons {
-    ($($name:literal)*) => { &[$(($name, include_bytes!(concat!("../icons/", $name, ".svg")).as_slice())),*] };
-}
-const ICONS: &[(&str, &[u8])] = icons!("caret" "check" "folder" "gear" "plus" "project" "spinner" "terminal" "x");
-
-impl AssetSource for Icons {
-    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        Ok(ICONS.iter().find(|(name, _)| *name == path).map(|(_, svg)| (*svg).into()))
-    }
-
-    fn list(&self, _: &str) -> Result<Vec<SharedString>> {
-        Ok(ICONS.iter().map(|(name, _)| (*name).into()).collect())
-    }
-}
-
-pub(crate) fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
-    svg().path(name).size(px(size)).flex_none().text_color(color)
-}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Menu {
@@ -44,40 +24,18 @@ pub enum Menu {
     Settings,
 }
 
-/// A name that is being typed. It has no selection and no cursor to move yet.
-pub struct Renaming {
-    folder: Option<Id>,
-    tab: Option<Id>,
-    text: String,
-    /// Nothing was typed yet, so the first letter replaces the name.
-    whole: bool,
+/// What is being given another name.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Named {
+    Folder(Id),
+    Tab(Id),
 }
 
-impl Renaming {
-    pub(crate) fn folder(id: Id, name: &str) -> Renaming {
-        Renaming { folder: Some(id), tab: None, text: name.to_string(), whole: true }
-    }
-
-    fn tab(id: Id, name: &str) -> Renaming {
-        Renaming { folder: None, tab: Some(id), text: name.to_string(), whole: true }
-    }
-
-    fn press(&mut self, key: &str, text: Option<&str>) {
-        if key == "backspace" {
-            if self.whole {
-                self.text.clear();
-            }
-            self.text.pop();
-        } else if let Some(typed) = text.filter(|text| !text.chars().any(char::is_control)) {
-            if self.whole {
-                self.text.clear();
-            }
-            self.text.extend(typed.chars().take(NAME.saturating_sub(self.text.chars().count())));
-        } else {
-            return;
-        }
-        self.whole = false;
-    }
+pub struct Renaming {
+    pub what: Named,
+    pub field: Entity<Field>,
+    before: String,
+    _typed: Subscription,
 }
 
 /// A tab on its way to another place.
@@ -85,7 +43,6 @@ impl Renaming {
 struct DraggedTab {
     id: Id,
     name: SharedString,
-    look: Look,
 }
 
 /// A folder on its way to another place.
@@ -93,30 +50,12 @@ struct DraggedTab {
 struct DraggedFolder {
     id: Id,
     name: SharedString,
-    look: Look,
-}
-
-/// A small sheet with a line of text: what is dragged, or what a button does.
-struct Slip {
-    text: SharedString,
-    look: Look,
-}
-
-impl Render for Slip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let look = &self.look;
-        sheet(look).px(px(9.0)).py(px(4.0)).rounded(px(7.0)).font_family(".SystemUIFont").text_size(px(12.0)).child(self.text.clone())
-    }
-}
-
-fn sheet(look: &Look) -> Div {
-    div().bg(look.raised).text_color(look.text).border_1().border_color(look.strong_line).shadow_lg()
 }
 
 /// Before which of a folder's rows a dragged tab lands, for how far down it is held. `own` is the
 /// row it comes from, if that is in the same folder: the daemon counts without it.
 fn landing(below_heading: f32, rows: usize, own: Option<usize>) -> usize {
-    let at = ((below_heading / f32::from(ROW + GAP)).max(0.0) as usize).min(rows);
+    let at = ((below_heading / f32::from(px(ROW + GAP))).max(0.0) as usize).min(rows);
     if own.is_some_and(|own| own < at) { at - 1 } else { at }
 }
 
@@ -125,14 +64,14 @@ impl Board {
         self.look.folder(folder.color).filter(|_| self.config.folder_colors)
     }
 
-    pub(crate) fn panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn panel(&self, _: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = &self.look;
         let sections = status::sections(&self.model, self.time());
         let empty = self.model.folders.is_empty() && self.model.loose.is_empty();
         div()
             .relative()
             .flex_none()
-            .w(WIDTH)
+            .w(px(WIDTH))
             .my(px(8.0))
             .ml(px(8.0))
             .flex()
@@ -168,6 +107,8 @@ impl Board {
         let choice = |id: &'static str, symbol: Svg, label: &'static str, help: &'static str| {
             div()
                 .id(id)
+                .role(Role::Button)
+                .named(label)
                 .w_full()
                 .px(px(11.0))
                 .py(px(10.0))
@@ -199,7 +140,7 @@ impl Board {
                     "Open a project",
                     "Pick a folder on your computer. Its terminals stay together in a folder here.",
                 )
-                .on_click(cx.listener(|board, _, _, cx| board.open_project(cx))),
+                .on_click(cx.listener(|board, _, window, cx| board.open_project(window, cx))),
             )
             .child(
                 choice(
@@ -220,21 +161,21 @@ impl Board {
         let closed = folder.is_some_and(|folder| folder.collapsed);
         let landing_at = self.landing.filter(|(over, _)| *over == place).map(|(_, at)| at);
         let count = if closed { 0 } else { section.rows.len() };
-        let heading = f32::from(ROW);
+        let heading = f32::from(px(ROW));
 
         let mut rows: Vec<AnyElement> = match closed {
             true => vec![],
             false => section.rows.iter().map(|row| self.row(row, tint, cx).into_any_element()).collect(),
         };
         if rows.is_empty() && !closed {
-            let nothing = div().h(ROW).px(px(8.0)).flex().items_center().text_size(px(12.0)).text_color(look.faint_text);
+            let nothing = div().h(px(ROW)).px(px(8.0)).flex().items_center().text_size(px(12.0)).text_color(look.faint_text);
             rows.push(nothing.child("No terminals").into_any_element());
         }
         if let Some(at) = landing_at.filter(|_| !closed) {
-            let slot = div().h(ROW).rounded(px(7.0)).border_1().border_dashed().border_color(tint.unwrap_or(look.soft_text));
+            let slot = div().h(px(ROW)).rounded(px(7.0)).border_1().border_dashed().border_color(tint.unwrap_or(look.soft_text));
             rows.insert(at.min(rows.len()), slot.into_any_element());
         }
-        let list = div().flex().flex_col().gap(GAP).children(rows);
+        let list = div().flex().flex_col().gap(px(GAP)).children(rows);
 
         let tabs: Vec<Id> = section.rows.iter().map(|row| row.tab).collect();
         let own = move |tab: Id| tabs.iter().position(|other| *other == tab);
@@ -269,7 +210,7 @@ impl Board {
                     .rounded_none()
                     .child(
                         div()
-                            .h(ROW)
+                            .h(px(ROW))
                             .pl(px(7.0))
                             .pr(px(2.0))
                             .flex()
@@ -292,12 +233,15 @@ impl Board {
         let has = |state| hidden.iter().any(|row| row.state == state);
         let calls = [RowState::Needs, RowState::Finished, RowState::Working].into_iter().find(|state| has(*state));
         let on = hidden.iter().any(|row| Some(row.tab) == self.selected);
-        let dragged = DraggedFolder { id, name: folder.name.clone().into(), look: look.clone() };
+        let dragged = DraggedFolder { id, name: folder.name.clone().into() };
         let at = self.model.folders.iter().position(|other| other.id == id).unwrap_or_default();
-        let renaming = self.renaming.as_ref().filter(|name| name.folder == Some(id));
+        let renaming = self.renaming.as_ref().filter(|renaming| renaming.what == Named::Folder(id));
         div()
             .id(("folder", id as usize))
-            .h(ROW)
+            .role(Role::Button)
+            .named(folder.name.clone())
+            .aria_expanded(!closed)
+            .h(px(ROW))
             .pl(px(6.0))
             .pr(px(2.0))
             .flex()
@@ -307,19 +251,20 @@ impl Board {
             .hover(|style| style.bg(look.hover))
             .when(on, |heading| heading.bg(tint.map_or(look.selected, |tint| tint.opacity(look.tint))))
             .drag_over::<DraggedFolder>(|style, _, _, _| style.bg(look_over()))
-            .on_drag(dragged, |dragged, _, _, cx| {
-                cx.new(|_| Slip { text: dragged.name.clone(), look: dragged.look.clone() })
-            })
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| Slip(dragged.name.clone())))
             .on_drop(cx.listener(move |board, dragged: &DraggedFolder, _, cx| {
                 board.model.move_folder(dragged.id, at);
                 board.send(Request::MoveFolder { folder: dragged.id, index: at });
                 cx.notify();
             }))
-            .on_click(cx.listener(move |board, event: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |board, event: &ClickEvent, window, cx| {
+                if board.renaming.as_ref().is_some_and(|renaming| renaming.what == Named::Folder(id)) {
+                    return;
+                }
                 let Some(folder) = board.model.folders.iter().find(|folder| folder.id == id) else { return };
                 let (name, collapsed) = (folder.name.clone(), !folder.collapsed);
                 if event.click_count() == 2 {
-                    board.renaming = Some(Renaming::folder(id, &name));
+                    board.rename(Named::Folder(id), &name, window, cx);
                 }
                 // The second click also undoes what the first one did.
                 board.model.collapse_folder(id, collapsed);
@@ -333,7 +278,7 @@ impl Board {
             .child(icon("caret", 9.0, look.faint_text).when(closed, |caret| caret.with_transformation(Transformation::rotate(percentage(0.75)))))
             .child(icon("folder", 16.0, tint.unwrap_or(look.soft_text)))
             .child(match renaming {
-                Some(renaming) => self.name_field(renaming).into_any_element(),
+                Some(renaming) => self.name_field(renaming, cx).into_any_element(),
                 None => div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(folder.name.clone()).into_any_element(),
             })
             .when(closed, |heading| heading.child(div().text_size(px(11.5)).text_color(look.faint_text).child(rows.len().to_string())))
@@ -351,30 +296,34 @@ impl Board {
         let fill = tint.map_or(look.selected, |tint| tint.opacity(look.tint));
         let strong = on || row.state == RowState::Needs;
         let group = SharedString::from(format!("row-{tab}"));
-        let dragged = DraggedTab { id: tab, name: row.name.clone().into(), look: look.clone() };
-        let renaming = self.renaming.as_ref().filter(|name| name.tab == Some(tab));
+        let dragged = DraggedTab { id: tab, name: row.name.clone().into() };
+        let renaming = self.renaming.as_ref().filter(|renaming| renaming.what == Named::Tab(tab));
         let says = std::iter::once(row.text.as_str()).chain(row.chips.iter().map(String::as_str)).filter(|text| !text.is_empty());
         let says = SharedString::from(says.collect::<Vec<_>>().join(", "));
-        let name = row.name.clone();
         div()
             .id(("tab", tab as usize))
+            .role(Role::Tab)
+            .named(row.name.clone())
+            .aria_description(says.clone())
+            .aria_selected(on)
             .group(group.clone())
-            .h(ROW)
+            .h(px(ROW))
             .px(px(8.0))
             .flex()
             .items_center()
             .gap(px(8.0))
             .rounded(px(7.0))
             .map(|line| if on { line.bg(fill) } else { line.hover(|style| style.bg(look.hover)) })
-            .when(!says.is_empty(), |line| line.tooltip(hint(says, look)))
-            .on_drag(dragged, |dragged, _, _, cx| {
-                cx.new(|_| Slip { text: dragged.name.clone(), look: dragged.look.clone() })
-            })
+            .when(!says.is_empty(), |line| line.tooltip(hint(says)))
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| Slip(dragged.name.clone())))
             .on_click(cx.listener(move |board, event: &ClickEvent, window, cx| {
-                if event.click_count() == 2 {
-                    board.renaming = Some(Renaming::tab(tab, &board.model.title(tab)));
+                if board.renaming.as_ref().is_some_and(|renaming| renaming.what == Named::Tab(tab)) {
+                    return;
                 }
                 board.select(tab, window, cx);
+                if event.click_count() == 2 {
+                    board.rename_tab(tab, window, cx);
+                }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |board, event: &MouseDownEvent, _, cx| {
                 board.menu = Some((Menu::Tab(tab), event.position));
@@ -382,7 +331,7 @@ impl Board {
             }))
             .child(self.mark(row.state))
             .child(match renaming {
-                Some(renaming) => self.name_field(renaming).into_any_element(),
+                Some(renaming) => self.name_field(renaming, cx).into_any_element(),
                 None => {
                     let weight = if strong { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
                     div().flex_1().min_w_0().truncate().font_weight(weight).child(row.name.clone()).into_any_element()
@@ -406,8 +355,10 @@ impl Board {
                     .invisible()
                     .group_hover(group, |style| style.visible())
                     .hover(|style| style.bg(look.selected))
+                    .role(Role::Button)
+                    .named(format!("Close {}", row.name))
                     .on_click(cx.listener(move |board, _, window, cx| {
-                        board.close(&name, &[tab], Request::CloseTab { tab }, window, cx);
+                        board.close_tab(tab, window, cx);
                         cx.stop_propagation();
                     }))
                     .child(icon("x", 11.0, look.soft_text)),
@@ -448,7 +399,9 @@ impl Board {
             .justify_center()
             .rounded(px(7.0))
             .hover(|style| style.bg(look.selected))
-            .tooltip(hint(does, look))
+            .role(Role::Button)
+            .named(does.clone())
+            .tooltip(hint(does))
             .child(icon("plus", 12.0, look.soft_text))
     }
 
@@ -488,9 +441,10 @@ impl Board {
         let button = |id: &'static str| {
             div().id(id).h(px(28.0)).px(px(8.0)).rounded(px(7.0)).flex().items_center().gap(px(7.0)).hover(|style| style.bg(look.hover))
         };
+        let key = |action: Action| self.keys.of(action).map(|chord| format!("  {}", chord.label(MAC))).unwrap_or_default();
         let goes = match self.current_folder() {
-            Some(folder) => format!("Opens in {}", folder.name),
-            None => "Opens outside any folder".to_string(),
+            Some(folder) => format!("Opens in {}{}", folder.name, key(Action::NewTab)),
+            None => format!("Opens outside any folder{}", key(Action::NewTab)),
         };
         div()
             .flex_none()
@@ -505,13 +459,15 @@ impl Board {
                 foot.child(
                     button("new-terminal")
                         .font_weight(FontWeight::MEDIUM)
-                        .tooltip(hint(goes.into(), look))
+                        .role(Role::Button)
+                        .named("New terminal")
+                        .tooltip(hint(goes))
                         .on_click(cx.listener(|board, _, _, _| board.new_terminal_here()))
                         .child(icon("plus", 13.0, look.text))
                         .child("New terminal"),
                 )
                 .child(div().flex_1())
-                .child(button("add-folder").text_color(look.soft_text).child("Add folder").on_click(cx.listener(
+                .child(button("add-folder").role(Role::Button).named("Add folder").text_color(look.soft_text).child("Add folder").on_click(cx.listener(
                     |board, event: &ClickEvent, _, cx| {
                         board.menu = Some((Menu::Add, event.position()));
                         cx.notify();
@@ -519,20 +475,22 @@ impl Board {
                 )))
             })
             .when(empty, |foot| foot.child(div().flex_1()))
-            .child(button("settings").child(icon("gear", 16.0, look.soft_text)).on_click(cx.listener(|board, event: &ClickEvent, _, cx| {
-                board.menu = Some((Menu::Settings, event.position()));
-                cx.notify();
-            })))
+            .child(button("settings").role(Role::Button).named("Settings").child(icon("gear", 16.0, look.soft_text)).on_click(cx.listener(
+                |board, event: &ClickEvent, _, cx| {
+                    board.menu = Some((Menu::Settings, event.position()));
+                    cx.notify();
+                },
+            )))
     }
 
     // ---------- names ----------
 
-    fn name_field(&self, renaming: &Renaming) -> impl IntoElement {
+    fn name_field(&self, renaming: &Renaming, _: &mut Context<Self>) -> impl IntoElement {
         let look = &self.look;
         div()
             .flex_1()
             .min_w_0()
-            .h(px(20.0))
+            .h(px(22.0))
             .px(px(4.0))
             .ml(px(-5.0))
             .flex()
@@ -541,38 +499,69 @@ impl Board {
             .border_1()
             .border_color(look.soft_text)
             .bg(look.ground)
-            .overflow_hidden()
-            .child(div().when(renaming.whole, |name| name.bg(look.selected)).child(renaming.text.clone()))
-            .child(div().w(px(1.0)).h(px(13.0)).bg(look.text))
+            .child(renaming.field.clone())
     }
 
-    pub(crate) fn rename_key(&mut self, stroke: &Keystroke, cx: &mut Context<Self>) {
+    /// Lets the user type another name in place of the one that is shown.
+    pub fn rename(&mut self, what: Named, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_hidden = false;
+        let field = cx.new(|cx| Field::new("Name", name, window, cx).bare());
+        let typed = cx.subscribe_in(&field, window, |board, _, event, window, cx| {
+            if *event != FieldEvent::Changed {
+                board.finish_renaming(window, cx);
+            }
+        });
+        field.update(cx, |field, cx| field.take_focus(window, cx));
+        self.renaming = Some(Renaming { what, field, before: name.to_string(), _typed: typed });
         cx.notify();
-        match stroke.key.as_str() {
-            "escape" => self.renaming = None,
-            "enter" => self.finish_renaming(),
-            key => {
-                if let Some(renaming) = &mut self.renaming {
-                    renaming.press(key, stroke.key_char.as_deref().filter(|_| !stroke.modifiers.control || stroke.modifiers.alt));
-                }
+    }
+
+    pub fn rename_tab(&mut self, tab: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let closed = status::folder_of(&self.model, tab).filter(|folder| folder.collapsed).map(|folder| folder.id);
+        if let Some(folder) = closed {
+            self.model.collapse_folder(folder, false);
+            self.send(Request::CollapseFolder { folder, collapsed: false });
+        }
+        let name = self.model.title(tab);
+        self.rename(Named::Tab(tab), &name, window, cx);
+    }
+
+    fn finish_renaming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(renaming) = self.renaming.take() else { return };
+        let name: String = renaming.field.read(cx).text().trim().chars().take(NAME).collect();
+        if renaming.field.read(cx).focus.is_focused(window) {
+            self.settle_focus(window, cx);
+        }
+        cx.notify();
+        if name == renaming.before {
+            return;
+        }
+        match renaming.what {
+            Named::Folder(_) if name.is_empty() => {}
+            Named::Folder(folder) => {
+                self.model.rename_folder(folder, &name);
+                self.send(Request::RenameFolder { folder, name });
+            }
+            Named::Tab(tab) => {
+                // Without a name it goes by its agent's session again.
+                self.model.rename_tab(tab, &name);
+                self.send(Request::RenameTab { tab, name });
             }
         }
     }
 
-    fn finish_renaming(&mut self) {
-        let Some(Renaming { folder, tab, text, whole }) = self.renaming.take() else { return };
-        let name = text.trim().to_string();
-        if whole {
-            return; // It is the name it had.
-        }
-        if let Some(folder) = folder.filter(|_| !name.is_empty()) {
-            self.model.rename_folder(folder, &name);
-            self.send(Request::RenameFolder { folder, name });
-        } else if let Some(tab) = tab {
-            // Without a name it goes by its agent's session again.
-            self.model.rename_tab(tab, &name);
-            self.send(Request::RenameTab { tab, name });
-        }
+    /// Makes a folder and lets the user type its name. `tab` goes into it.
+    pub fn new_folder(&mut self, tab: Option<Id>) {
+        self.request(Request::NewFolder { name: "New folder".to_string() }, move |board, answer, window, cx| match answer {
+            Ok(made) => {
+                let Some(folder) = made["folder"].as_u64().map(|id| id as Id) else { return };
+                if let Some(tab) = tab {
+                    board.send(Request::MoveTab { tab, folder: Some(folder), index: 0 });
+                }
+                board.rename(Named::Folder(folder), "New folder", window, cx);
+            }
+            Err(why) => board.tell(why, cx),
+        });
     }
 
     // ---------- menus ----------
@@ -583,63 +572,86 @@ impl Board {
         let items: Vec<AnyElement> = match menu {
             Menu::Folder(id) => {
                 let folder = self.model.folders.iter().find(|folder| folder.id == id)?;
-                let (name, tabs) = (folder.name.clone(), folder.tabs.clone());
-                let closing = name.clone();
+                let (name, empty) = (folder.name.clone(), folder.tabs.is_empty());
                 let mut items = vec![
                     self.item("here", "New terminal here", cx, move |board, _, _| board.new_terminal_in(id)),
-                    self.item("rename", "Rename", cx, move |board, _, _| board.renaming = Some(Renaming::folder(id, &name))),
-                    self.rule(),
-                    self.swatches(folder, cx),
-                    self.rule(),
-                    self.item("remove", "Remove folder, keep terminals", cx, move |board, _, _| board.send(Request::DeleteFolder { folder: id })),
+                    self.item("rename", "Rename", cx, move |board, window, cx| board.rename(Named::Folder(id), &name, window, cx)),
                 ];
-                if !tabs.is_empty() {
-                    items.push(self.item("close-all", "Close its terminals", cx, move |board, window, cx| {
-                        board.close(&format!("the terminals in {closing}"), &tabs, Request::CloseFolder { folder: id }, window, cx);
-                    }));
+                if let Some(repo) = self.repo_for(id) {
+                    items.push(self.item("new-worktree", "New worktree…", cx, move |board, window, cx| board.new_worktree(repo, window, cx)));
+                    items.push(self.item("open-worktree", "Open worktree…", cx, move |board, _, _| board.open_worktree(repo)));
+                }
+                items.extend([self.rule(), self.swatches(folder, cx), self.rule()]);
+                let remove = if empty { "Remove folder" } else { "Remove folder, keep terminals" };
+                items.push(self.item("remove", remove, cx, move |board, _, _| board.send(Request::DeleteFolder { folder: id })));
+                if !empty {
+                    items.push(self.item("close-all", "Close its terminals…", cx, move |board, window, cx| board.close_folder(id, window, cx)));
                 }
                 items
             }
             Menu::Tab(tab) => {
-                let (name, closing) = (self.model.title(tab), self.model.title(tab));
-                let mut items = vec![
-                    self.item("rename", "Rename", cx, move |board, _, _| board.renaming = Some(Renaming::tab(tab, &name))),
-                    self.item("close", "Close", cx, move |board, window, cx| {
-                        board.close(&closing, &[tab], Request::CloseTab { tab }, window, cx);
-                    }),
-                ];
-                if status::folder_of(&self.model, tab).is_some() {
-                    items.insert(1, self.item("out", "Move out of folder", cx, move |board, _, _| {
+                let (workspace, found) = status::place(&self.model, tab)?;
+                let inside = status::folder_of(&self.model, tab).map(|folder| folder.id);
+                let mut items = vec![self.item("rename", "Rename", cx, move |board, window, cx| board.rename_tab(tab, window, cx))];
+                if !found.name.is_empty() {
+                    let forget = move |board: &mut Board, _: &mut Window, _: &mut Context<Board>| board.send(Request::RenameTab { tab, name: String::new() });
+                    items.push(self.item("unname", "Name it after its session", cx, forget));
+                }
+                items.push(self.rule());
+                for folder in self.model.folders.iter().filter(|folder| Some(folder.id) != inside) {
+                    let (id, index) = (folder.id, folder.tabs.len());
+                    items.push(self.item(("move-to", id as usize), format!("Move to {}", folder.name), cx, move |board, _, _| {
+                        board.send(Request::MoveTab { tab, folder: Some(id), index });
+                    }));
+                }
+                items.push(self.item("move-to-new", "Move to a new folder", cx, move |board, _, _| board.new_folder(Some(tab))));
+                if inside.is_some() {
+                    items.push(self.item("out", "Move out of folder", cx, move |board, _, _| {
                         board.send(Request::MoveTab { tab, folder: None, index: usize::MAX });
                     }));
                 }
+                items.push(self.rule());
+                if workspace.is_worktree {
+                    let id = workspace.id;
+                    items.push(self.item("remove-worktree", "Remove worktree…", cx, move |board, window, cx| board.remove_worktree(id, window, cx)));
+                }
+                items.push(self.item("close", "Close", cx, move |board, window, cx| board.close_tab(tab, window, cx)));
                 items
             }
             Menu::Add => vec![
-                self.explained("new-folder", "folder", "New folder", "An empty folder to sort terminals into", cx, |board, _| board.new_folder()),
+                self.explained("new-folder", "folder", "New folder", "An empty folder to sort terminals into", cx, |board, _, _| board.new_folder(None)),
                 self.explained("open-project", "project", "Open project", "Pick a folder on your computer to work in", cx, Board::open_project),
             ],
             Menu::Settings => {
                 use muxboard_core::config::Theme;
-                let theme = |id: &'static str, label: &'static str, name: &'static str, theme: Theme, cx: &mut Context<Self>| {
-                    self.choice(id, label, self.config.theme == theme, cx, move |board| board.dark_or_light(name))
+                let theme = |id: &'static str, label: &'static str, theme: Theme, cx: &mut Context<Self>| {
+                    self.choice(id, label, self.config.theme == theme, cx, move |board, window, cx| board.change_setting("theme", json!(theme), window, cx))
                 };
                 let colored = self.config.folder_colors;
+                let key = self.keys.of(Action::Settings).map(|chord| key_cap(chord.label(MAC), look));
+                let all = self.line("all-settings", cx, |board, window, cx| board.show_settings(window, cx));
                 vec![
-                    theme("dark", "Dark", "dark", Theme::Dark, cx),
-                    theme("light", "Light", "light", Theme::Light, cx),
-                    theme("system", "Same as the system", "system", Theme::System, cx),
+                    theme("dark", "Dark", Theme::Dark, cx),
+                    theme("light", "Light", Theme::Light, cx),
+                    theme("system", "Same as the system", Theme::System, cx),
                     self.rule(),
-                    self.choice("colors", "Folder colors", colored, cx, move |board| board.change_setting("folder_colors", json!(!colored))),
+                    self.choice("colors", "Folder colors", colored, cx, move |board, window, cx| {
+                        board.change_setting("folder_colors", json!(!colored), window, cx);
+                    }),
+                    self.rule(),
+                    all.named("All settings…").h(px(ROW)).items_center().gap(px(8.0)).pl(px(29.0)).child(div().flex_1().child("All settings…")).children(key).into_any_element(),
                 ]
             }
         };
-        let width = if menu == Menu::Add { px(286.0) } else { px(222.0) };
+        let width = if menu == Menu::Add { px(286.0) } else { px(240.0) };
         let low = matches!(menu, Menu::Add | Menu::Settings);
         let sheet = sheet(look)
             .id("menu")
+            .role(Role::Menu)
             .occlude()
             .w(width)
+            .max_h(px(520.0))
+            .overflow_y_scroll()
             .p(px(6.0))
             .rounded(px(13.0))
             .flex()
@@ -654,31 +666,43 @@ impl Board {
     }
 
     fn rule(&self) -> AnyElement {
-        div().h(px(1.0)).mx(px(9.0)).my(px(5.0)).bg(self.look.line).into_any_element()
+        div().flex_none().h(px(1.0)).mx(px(9.0)).my(px(5.0)).bg(self.look.line).into_any_element()
     }
 
     /// A line of a menu, which closes when it is chosen.
-    fn line(&self, id: &'static str, cx: &mut Context<Self>, act: impl Fn(&mut Board, &mut Window, &mut Context<Board>) + 'static) -> Stateful<Div> {
+    fn line(&self, id: impl Into<ElementId>, cx: &mut Context<Self>, act: impl Fn(&mut Board, &mut Window, &mut Context<Board>) + 'static) -> Stateful<Div> {
         let hover = self.look.selected;
-        div().id(id).px(px(9.0)).rounded(px(7.0)).flex().hover(move |style| style.bg(hover)).on_click(cx.listener(move |board, _, window, cx| {
+        let line = div().id(id).role(Role::MenuItem).flex_none().px(px(9.0)).rounded(px(7.0)).flex().hover(move |style| style.bg(hover));
+        line.on_click(cx.listener(move |board, _, window, cx| {
             board.menu = None;
             act(board, window, cx);
             cx.notify();
         }))
     }
 
-    fn item(&self, id: &'static str, label: &'static str, cx: &mut Context<Self>, act: impl Fn(&mut Board, &mut Window, &mut Context<Board>) + 'static) -> AnyElement {
-        self.line(id, cx, act).h(ROW).items_center().child(label).into_any_element()
+    fn item(
+        &self, id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &mut Context<Self>,
+        act: impl Fn(&mut Board, &mut Window, &mut Context<Board>) + 'static,
+    ) -> AnyElement {
+        let label = label.into();
+        self.line(id, cx, act).named(label.clone()).h(px(ROW)).items_center().child(div().min_w_0().truncate().child(label)).into_any_element()
     }
 
-    fn choice(&self, id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>, act: impl Fn(&mut Board) + 'static) -> AnyElement {
+    fn choice(
+        &self, id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>,
+        act: impl Fn(&mut Board, &mut Window, &mut Context<Board>) + 'static,
+    ) -> AnyElement {
         let check = div().size(px(12.0)).children(on.then(|| icon("check", 12.0, self.look.text)));
-        self.line(id, cx, move |board, _, _| act(board)).h(ROW).items_center().gap(px(8.0)).child(check).child(label).into_any_element()
+        self.line(id, cx, act).named(label).h(px(ROW)).items_center().gap(px(8.0)).child(check).child(label).into_any_element()
     }
 
-    fn explained(&self, id: &'static str, symbol: &'static str, label: &'static str, help: &'static str, cx: &mut Context<Self>, act: impl Fn(&mut Board, &mut Context<Board>) + 'static) -> AnyElement {
+    fn explained(
+        &self, id: &'static str, symbol: &'static str, label: &'static str, help: &'static str, cx: &mut Context<Self>,
+        act: impl Fn(&mut Board, &mut Window, &mut Context<Board>) + 'static,
+    ) -> AnyElement {
         let look = &self.look;
-        self.line(id, cx, move |board, _, cx| act(board, cx))
+        self.line(id, cx, act)
+            .named(label)
             .py(px(7.0))
             .gap(px(10.0))
             .child(div().pt(px(1.0)).child(icon(symbol, 16.0, look.soft_text)))
@@ -735,37 +759,14 @@ fn look_over() -> Hsla {
     rgba(0x8080804d).into()
 }
 
-/// Says what something does while the pointer rests on it.
-fn hint(text: SharedString, look: &Look) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let look = look.clone();
-    move |_, cx| cx.new(|_| Slip { text: text.clone(), look: look.clone() }).into()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{landing, Renaming, NAME};
+    use super::landing;
 
     #[test]
     fn a_dragged_tab_lands_on_the_row_it_is_held_over() {
         assert_eq!([-20.0, 0.0, 28.0, 30.0, 500.0].map(|y| landing(y, 3, None)), [0, 0, 0, 1, 3]);
         assert_eq!([0.0, 30.0, 60.0, 500.0].map(|y| landing(y, 3, Some(1))), [0, 1, 1, 2], "counted without itself");
         assert_eq!(landing(40.0, 0, None), 0);
-    }
-
-    #[test]
-    fn typing_replaces_a_name_and_then_adds_to_it() {
-        let mut name = Renaming::folder(1, "old");
-        for key in ["n", "e", "x"] {
-            name.press(key, Some(key));
-        }
-        name.press("backspace", None);
-        name.press("shift", None);
-        name.press("w", Some("w"));
-        assert_eq!(name.text, "new");
-        let mut name = Renaming::folder(1, "old");
-        name.press("backspace", None);
-        assert_eq!(name.text, "");
-        name.press("a", Some(&"a".repeat(200)));
-        assert_eq!(name.text.len(), NAME);
     }
 }

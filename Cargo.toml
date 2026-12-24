@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli", "crates/term", "crates/window", "app/src-tauri"]
+members = ["crates/core", "crates/cli", "crates/term", "crates/window"]
 # Plain `cargo build` and `cargo test` skip the app, which pulls in the whole Tauri tree.
 default-members = ["crates/core", "crates/cli", "crates/term"]
 

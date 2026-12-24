@@ -1,0 +1,87 @@
+//! Uses the real window without ever showing it: draws it, presses its keys and buttons, and types
+//! into real shells through a real background process. It leaves pictures behind.
+//!
+//!     cargo build -p muxboard
+//!     cargo test -p muxboard-window --test hidden
+//!     cargo test -p muxboard-window --test hidden -- panes      one part: pictures, panes, terminal,
+//!                                                               settings or repos
+//!
+//! Several parts can run at the same time, each on its own. The pictures go to `MB_SHOTS`, or to
+//! the system's folder for temporary files. The window system wants the main thread, so this is a
+//! program of its own instead of a list of tests.
+
+mod hidden;
+mod panes;
+mod pictures;
+mod repos;
+mod settings;
+mod terminal;
+
+use anyhow::{Context as _, Result};
+use gpui::*;
+use hidden::{Daemon, Hidden};
+use std::path::{Path, PathBuf};
+
+const PARTS: [&str; 5] = ["pictures", "panes", "terminal", "settings", "repos"];
+
+fn main() {
+    let shots = std::env::var_os("MB_SHOTS").map_or_else(|| std::env::temp_dir().join("muxboard-window"), PathBuf::from);
+    std::fs::create_dir_all(&shots).expect("create the folder for pictures");
+    let named: Vec<String> = std::env::args().skip(1).filter(|name| !name.starts_with('-')).collect();
+    let parts: Vec<&str> = PARTS.into_iter().filter(|part| named.is_empty() || named.iter().any(|name| name == part)).collect();
+    assert!(!parts.is_empty(), "there is no such part: {named:?}");
+    let (tell, told) = std::sync::mpsc::channel();
+    gpui_platform::application().with_quit_mode(QuitMode::Explicit).with_assets(muxboard_window::ui::Icons).run(move |cx| {
+        cx.spawn(async move |cx| {
+            let mut result = Ok(());
+            for part in parts {
+                result = run(part, &shots, cx).await.with_context(|| part.to_string());
+                if result.is_err() {
+                    break;
+                }
+            }
+            let _ = tell.send(result);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    if let Err(why) = told.try_recv().expect("it ran to its end") {
+        eprintln!("\nFAILED  {why:?}");
+        std::process::exit(1);
+    }
+}
+
+async fn run(part: &str, shots: &Path, cx: &mut AsyncApp) -> Result<()> {
+    if part == "pictures" {
+        let mut hidden = Hidden::open("/home/me", shots, cx).await?;
+        pictures::run(&mut hidden).await?;
+        return close(hidden);
+    }
+    let daemon = Daemon::start(part)?;
+    let mut hidden = Hidden::open(&daemon.root.join("home").to_string_lossy(), shots, cx).await?;
+    hidden.daemon = Some(daemon);
+    hidden.connect().await?;
+    match part {
+        "panes" => panes::run(&mut hidden).await,
+        "terminal" => terminal::run(&mut hidden).await,
+        "settings" => settings::run(&mut hidden).await,
+        _ => repos::run(&mut hidden).await,
+    }?;
+    close(hidden)
+}
+
+fn close(mut hidden: Hidden) -> Result<()> {
+    hidden.with(|_, window, _| window.remove_window())
+}
+
+/// Runs a check and says how it went.
+#[macro_export]
+macro_rules! check {
+    ($what:literal, $body:expr) => {{
+        let started = std::time::Instant::now();
+        let done: anyhow::Result<_> = async { $body }.await;
+        let done = anyhow::Context::context(done, $what)?;
+        println!("ok  {:>5.1}s  {}", started.elapsed().as_secs_f32(), $what);
+        done
+    }};
+}

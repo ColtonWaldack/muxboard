@@ -100,7 +100,7 @@ pub fn other_checkouts(at: &Checkout) -> Result<Vec<Checkout>, String> {
 }
 
 /// A repo's branches, the most recently used first.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Branches {
     pub local: Vec<String>,
     /// With the name of the remote in front, such as `origin/main`.
@@ -109,12 +109,13 @@ pub struct Branches {
 
 impl Branches {
     /// The local name for what someone typed, which may be that of a remote branch.
-    fn local_name<'n>(&self, name: &'n str) -> &'n str {
+    pub fn local_name<'n>(&self, name: &'n str) -> &'n str {
         let remote = !self.local.iter().any(|local| local == name) && self.remote.iter().any(|remote| remote == name);
         name.split_once('/').filter(|_| remote).map_or(name, |(_remote, name)| name)
     }
 
-    fn has(&self, name: &str) -> bool {
+    /// Whether git checks out a branch of this local name rather than make it.
+    pub fn has(&self, name: &str) -> bool {
         let on_remote = |remote: &String| remote.split_once('/').is_some_and(|(_remote, branch)| branch == name);
         self.local.iter().any(|local| local == name) || self.remote.iter().any(on_remote)
     }

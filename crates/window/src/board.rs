@@ -1,18 +1,25 @@
-//! The window: what the background process says there is, which tab is on screen, and what the user
-//! does with it.
+//! The window: what the background process says there is, which tab is on screen, and how the parts
+//! of the window share the keyboard and the mouse.
 
+use crate::alerts::Alerts;
+use crate::dialogs::{Dialog, Question};
+use crate::find::Find;
 use crate::link::{Arrived, Link};
 use crate::look::Look;
+use crate::memo::Memo;
 use crate::pane::{Letters, Pane};
-use crate::panel::{self, Menu, Renaming};
+use crate::panel::{Menu, Renaming};
+use crate::pointer::{Dragging, Hovered, LineLinks};
+use crate::ui::{self, px, Named};
 use gpui::{prelude::*, *};
 use muxboard_core::config::Config;
-use muxboard_core::model::{Dir, Folder, Id, Model, Node};
-use muxboard_core::paths::same_path;
+use muxboard_core::keymap::{Chord, Keys};
+use muxboard_core::model::{Folder, Id, Model};
 use muxboard_core::protocol::Request;
 use muxboard_core::status::{self, RowState};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The spinner takes eight steps for a turn.
@@ -21,20 +28,33 @@ const STEP: Duration = Duration::from_millis(150);
 const MINUTE: Duration = Duration::from_secs(20);
 /// A flood of output must leave time for drawing.
 const TURN: Duration = Duration::from_millis(8);
+/// A connection that breaks again this soon is not put right by itself.
+const RECONNECT_PAUSE: Duration = Duration::from_secs(10);
 
-/// What to do with the reply to a request.
-pub enum Then {
-    Nothing,
-    ShowTab,
-    TakeSettings,
-    NameFolder,
+pub const MAC: bool = cfg!(target_os = "macos");
+
+/// What follows the reply to a request.
+type Then = Box<dyn FnOnce(&mut Board, Result<Value, String>, &mut Window, &mut Context<Board>)>;
+
+/// One line at the bottom of the window, until it is dismissed or replaced.
+#[derive(Clone)]
+pub struct Notice {
+    pub text: SharedString,
+    /// It offers to start the background process again.
+    pub start_again: bool,
 }
 
 pub struct Board {
     pub link: Option<Link>,
     waiting: HashMap<u64, Then>,
+    /// Where the background process has its files. None until there is one to connect to.
+    pub(crate) dir: Option<PathBuf>,
+    client: &'static str,
+    reconnected: Option<Instant>,
+
     pub model: Model,
     pub config: Config,
+    pub keys: Keys,
     pub look: Look,
     pub letters: Option<Letters>,
     pub panes: HashMap<Id, Pane>,
@@ -42,15 +62,45 @@ pub struct Board {
     pub selected: Option<Id>,
     /// The pane the keyboard is in.
     pub front: Option<Id>,
+
+    // Changes made here before the background process confirms them. A model that was already on
+    // its way would undo them for a moment, so they are made in it again.
+    focusing: usize,
+    pub(crate) dividing: Option<(Id, Vec<u8>, f32, usize)>,
+    pub(crate) changing: usize,
+    /// What is wrong with the settings file, as last told.
+    pub(crate) mistake: Option<String>,
+
     pub menu: Option<(Menu, Point<Pixels>)>,
     pub renaming: Option<Renaming>,
     /// Where a dragged tab would land: a folder or none, and before which of its rows.
     pub landing: Option<(Option<Id>, usize)>,
-    pub notice: Option<String>,
+    pub dialog: Option<Dialog>,
+    /// Asked on top of everything else.
+    pub question: Option<Question>,
+    /// The list of choices that is open in a dialog.
+    pub choosing: Option<&'static str>,
+    pub find: Option<Find>,
+    pub notice: Option<Notice>,
+
+    pub(crate) dragging: Option<Dragging>,
+    pub hovered: Option<Hovered>,
+    pub(crate) line_links: Option<LineLinks>,
+    /// The cell the mouse was last in, so that moving within it says nothing new.
+    pub(crate) cell: Option<(Id, usize, usize)>,
+    /// Where the panes are.
+    pub(crate) stage: Bounds<Pixels>,
+
+    pub memo: Memo,
+    pub alerts: Alerts,
+    pub sidebar_hidden: bool,
+    pub(crate) closing: bool,
     pub focus: FocusHandle,
     pub home: String,
     /// Stands still in tests.
     pub clock: Option<u64>,
+    /// In tests, whether the user is in the window, which is never shown there.
+    pub in_use: Option<bool>,
     pub spinner_step: u8,
     _ticking: Task<()>,
     _watching: Vec<Subscription>,
@@ -70,39 +120,132 @@ impl Board {
         });
         let watching = vec![
             cx.observe_window_activation(window, |board, window, cx| {
-                board.tell_focus(window.is_window_active());
+                board.came_or_went(window);
                 cx.notify();
             }),
             cx.observe_window_appearance(window, |board, window, cx| board.apply(board.config.clone(), window, cx)),
         ];
         let config = Config::default();
+        let look = Look::new(config.theme, window.appearance());
+        cx.set_global(look.clone());
         Board {
             link: None,
             waiting: HashMap::new(),
+            dir: None,
+            client: crate::CLIENT,
+            reconnected: None,
             model: Model::default(),
-            look: Look::new(config.theme, window.appearance()),
+            look,
+            keys: Keys::new(MAC, &config.keymap),
             config,
             letters: None,
             panes: HashMap::new(),
             selected: None,
             front: None,
+            focusing: 0,
+            dividing: None,
+            changing: 0,
+            mistake: None,
             menu: None,
             renaming: None,
             landing: None,
+            dialog: None,
+            question: None,
+            choosing: None,
+            find: None,
             notice: None,
+            dragging: None,
+            hovered: None,
+            line_links: None,
+            cell: None,
+            stage: Bounds::default(),
+            memo: Memo::default(),
+            alerts: Alerts::default(),
+            sidebar_hidden: false,
+            closing: false,
             focus,
             home,
             clock: None,
+            in_use: None,
             spinner_step: 0,
             _ticking: ticking,
             _watching: watching,
         }
     }
 
+    // ---------- the background process ----------
+
+    /// Connects to the background process of a data folder, and starts it if there is none.
+    pub fn start(&mut self, dir: PathBuf, client: &'static str, window: &Window, cx: &mut Context<Self>) {
+        (self.dir, self.client) = (Some(dir.clone()), client);
+        self.memo = Memo::load(&dir);
+        self.selected = self.memo.tab;
+        let opened = cx.background_executor().spawn(async move { Link::open(&dir, client) });
+        cx.spawn_in(window, async move |board, cx| {
+            let opened = opened.await;
+            let _ = board.update_in(cx, |board, window, cx| match opened {
+                Ok((link, inbox)) => board.connect(link, inbox, window, cx),
+                Err(why) => board.refused(&why.to_string(), window, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// The background process does not take this window, or there is none and it does not start.
+    fn refused(&mut self, why: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (title, reason) = if why.contains("version mismatch") {
+            ("muxboard has been updated", "is from another version")
+        } else if why.contains("another copy") {
+            ("Another copy of muxboard is running", "belongs to that copy")
+        } else {
+            self.notice = Some(Notice { text: why.to_string().into(), start_again: true });
+            return cx.notify();
+        };
+        let body = format!(
+            "The background process {reason} and does not work with this window. Restarting it ends the terminals that are running. \
+             Your folders, tabs and panes come back."
+        );
+        self.ask(title, body, &["Quit", "Restart it"], window, cx, |board, answer, window, cx| {
+            let Some(dir) = board.dir.clone().filter(|_| answer == Some(1)) else {
+                board.closing = true;
+                return window.remove_window();
+            };
+            let ended = cx.background_executor().spawn(async move { muxboard_core::ipc::stop(&dir, muxboard_core::protocol::PROTOCOL_VERSION) });
+            cx.spawn_in(window, async move |board, cx| {
+                let ended = ended.await;
+                let _ = board.update_in(cx, |board, window, cx| match ended {
+                    Ok(_) => board.start_again(window, cx),
+                    Err(why) => board.tell(format!("It could not be ended: {why}"), cx),
+                });
+            })
+            .detach();
+        });
+    }
+
+    pub(crate) fn start_again(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.notice = None;
+        self.waiting.clear();
+        self.panes.clear();
+        self.front = None;
+        (self.focusing, self.dividing, self.changing) = (0, None, 0);
+        if let Some(dir) = self.dir.clone() {
+            self.start(dir, self.client, window, cx);
+        }
+        cx.notify();
+    }
+
     /// Follows the background process from here on.
     pub fn connect(&mut self, link: Link, inbox: async_channel::Receiver<Arrived>, window: &Window, cx: &mut Context<Self>) {
         self.link = Some(link);
-        self.request(Request::Settings, Then::TakeSettings);
+        self.request(Request::Settings, |board, answer, window, cx| {
+            board.take_settings(answer.map(|mut settings| {
+                // Said once, when the window opens.
+                if settings["mistake"].is_null() {
+                    settings["mistake"] = settings["notice"].take();
+                }
+                settings
+            }), window, cx);
+        });
         self.send(Request::Subscribe);
         cx.spawn_in(window, async move |board, cx| {
             while let Ok(first) = inbox.recv().await {
@@ -123,15 +266,30 @@ impl Board {
         .detach();
     }
 
-    pub fn request(&mut self, request: Request, then: Then) {
+    /// Sends a request and goes on with its answer.
+    pub fn request(&mut self, request: Request, then: impl FnOnce(&mut Board, Result<Value, String>, &mut Window, &mut Context<Board>) + 'static) {
         if let Some(link) = &mut self.link {
             let id = link.send(request);
-            self.waiting.insert(id, then);
+            self.waiting.insert(id, Box::new(then));
         }
     }
 
+    /// Sends a request that only has an answer when something is wrong.
     pub fn send(&mut self, request: Request) {
-        self.request(request, Then::Nothing);
+        self.request(request, |board, answer, _, cx| {
+            if let Err(why) = answer {
+                board.tell(why, cx);
+            }
+        });
+    }
+
+    pub fn tell(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        // Once the connection is gone everything fails, and the notice that offers to start again
+        // says why.
+        if self.link.is_some() || self.dir.is_none() {
+            self.notice = Some(Notice { text: text.into(), start_again: false });
+        }
+        cx.notify();
     }
 
     pub fn take(&mut self, news: Arrived, window: &mut Window, cx: &mut Context<Self>) {
@@ -139,59 +297,68 @@ impl Board {
             Arrived::Model(model) => self.follow(model, window, cx),
             Arrived::Output { pane, data } => self.output(pane, &data, cx),
             Arrived::Replay { pane, data } => self.replay(pane, &data, cx),
-            Arrived::Lost => {
-                self.link = None;
-                self.notice = Some("The connection to the background process was lost.".to_string());
+            Arrived::Lost => self.lost(window, cx),
+            Arrived::Reply { id, answer } => {
+                if let Some(then) = self.waiting.remove(&id) {
+                    then(self, answer, window, cx);
+                }
             }
-            Arrived::Reply { id, answer } => match (self.waiting.remove(&id), answer) {
-                (_, Err(why)) => self.notice = Some(why),
-                (Some(Then::TakeSettings), Ok(data)) => {
-                    self.notice = ["mistake", "notice"].iter().find_map(|key| Some(data[key].as_str()?.to_string()));
-                    match serde_json::from_value(data["config"].clone()) {
-                        Ok(config) => self.apply(config, window, cx),
-                        Err(why) => self.notice = Some(why.to_string()),
-                    }
-                }
-                (Some(Then::ShowTab), Ok(data)) => {
-                    self.selected = data["tab"].as_u64().map(|tab| tab as Id);
-                    self.settle_front(window);
-                }
-                (Some(Then::NameFolder), Ok(data)) => {
-                    if let Some(folder) = data["folder"].as_u64() {
-                        self.renaming = Some(Renaming::folder(folder as Id, "New folder"));
-                    }
-                }
-                _ => {}
-            },
         }
+    }
+
+    fn lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.link = None;
+        self.waiting.clear();
+        if self.closing {
+            return window.remove_window();
+        }
+        // If it still answers, only the connection broke, and a new one puts that right. Not again
+        // and again, though.
+        let recently = self.reconnected.is_some_and(|at| at.elapsed() < RECONNECT_PAUSE);
+        let answers = self.dir.as_ref().is_some_and(|dir| muxboard_core::ipc::connect_stream(dir).is_ok());
+        if answers && !recently {
+            self.reconnected = Some(Instant::now());
+            return self.start_again(window, cx);
+        }
+        let text = "The background process has stopped, and the terminals with it.".into();
+        self.notice = Some(Notice { text, start_again: true });
     }
 
     pub fn apply(&mut self, config: Config, window: &Window, cx: &mut Context<Self>) {
         self.look = Look::new(config.theme, window.appearance());
+        cx.set_global(self.look.clone());
+        ui::set_zoom(config.ui_zoom);
+        self.keys = Keys::new(MAC, &config.keymap);
         self.config = config;
         self.letters = None;
         for pane in self.panes.values_mut() {
             pane.screen.set_theme(self.look.terminal.clone());
+            pane.screen.set_scrollback(self.config.scrollback as usize);
         }
         cx.notify();
     }
 
-    pub fn change_setting(&mut self, name: &str, value: Value) {
-        let changes = [(name.to_string(), value)].into_iter().collect();
-        self.request(Request::ChangeSettings { changes }, Then::TakeSettings);
-    }
-
-    fn follow(&mut self, model: Model, window: &Window, cx: &mut Context<Self>) {
+    fn follow(&mut self, mut model: Model, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(front) = self.front.filter(|_| self.focusing > 0) {
+            model.focus(front);
+        }
+        if let Some((tab, path, ratio, _)) = &self.dividing {
+            model.set_ratio(*tab, path, *ratio);
+        }
         let (before, after) = (status::order(&self.model), status::order(&model));
         self.model = model;
         // A tab that was just opened is asked for before the model has it.
         let coming = self.selected.is_some_and(|tab| !before.contains(&tab) && !after.contains(&tab));
-        if !coming {
+        if !coming || before.is_empty() {
             let next = self.selected.and_then(|tab| status::nearest(&before, &after, tab));
             self.selected = next.or_else(|| after.first().copied());
         }
         self.panes.retain(|pane, _| self.model.panes.contains_key(pane));
+        if self.find.as_ref().is_some_and(|find| !self.panes.contains_key(&find.pane)) {
+            self.close_find(window, cx);
+        }
         self.settle_front(window);
+        self.announce(window, cx);
         cx.notify();
     }
 
@@ -204,36 +371,74 @@ impl Board {
             self.panes.entry(pane).or_insert_with(new);
         }
         if front != self.front {
+            self.say_focused(false);
             self.front = front;
-            self.tell_focus(window.is_window_active());
+            self.tell_focus(self.is_in_use(window));
+        }
+    }
+
+    /// Whether the user is in this window rather than in another program.
+    pub(crate) fn is_in_use(&self, window: &Window) -> bool {
+        self.in_use.unwrap_or_else(|| window.is_window_active())
+    }
+
+    /// The user has come to the window, or has left it.
+    pub fn came_or_went(&mut self, window: &Window) {
+        let here = self.is_in_use(window);
+        self.tell_focus(here);
+        if here {
+            self.read_settings();
         }
     }
 
     fn tell_focus(&mut self, window_focused: bool) {
-        self.send(Request::Focus { pane: self.front, window_focused });
+        self.say_focused(window_focused);
+        if self.link.is_some() {
+            self.focusing += 1; // Until the reply, which does not come without a connection.
+        }
+        self.request(Request::Focus { pane: self.front, window_focused }, |board, _, _, _| board.focusing = board.focusing.saturating_sub(1));
+    }
+
+    /// Tells the program in front whether it has the keyboard, if it wants to know.
+    fn say_focused(&mut self, on: bool) {
+        let Some(front) = self.front else { return };
+        let told = self.panes.get(&front).and_then(|pane| pane.screen.focused(on));
+        self.type_into(front, told.unwrap_or_default());
     }
 
     /// Turns the spinner. Returns whether there is one.
     fn tick(&mut self, cx: &mut Context<Self>) -> bool {
-        self.spinner_step = (self.spinner_step + 1) % 8;
+        self.spinner_step = if cx.reduce_motion() { 0 } else { (self.spinner_step + 1) % 8 };
         cx.notify();
         let time = self.time();
         let working = |tab: &Id| status::row(&self.model, *tab, time).is_some_and(|row| row.state == RowState::Working);
-        status::order(&self.model).iter().any(working)
+        !cx.reduce_motion() && status::order(&self.model).iter().any(working)
     }
 
-    // ---------- what the user does ----------
+    // ---------- what is on screen ----------
 
     pub fn select(&mut self, tab: Id, window: &Window, cx: &mut Context<Self>) {
         self.selected = Some(tab);
+        self.remember(|memo| memo.tab = Some(tab));
         self.settle_front(window);
         cx.notify();
     }
 
-    fn focus_pane(&mut self, pane: Id, window: &Window, cx: &mut Context<Self>) {
+    pub fn focus_pane(&mut self, pane: Id, window: &Window, cx: &mut Context<Self>) {
         self.model.focus(pane);
-        self.settle_front(window);
+        match self.model.locate(pane) {
+            Some((_, tab)) if self.selected != Some(tab) => self.select(tab, window, cx),
+            _ => self.settle_front(window),
+        }
         cx.notify();
+    }
+
+    pub(crate) fn remember(&mut self, change: impl FnOnce(&mut Memo)) {
+        let before = self.memo.clone();
+        change(&mut self.memo);
+        if let Some(dir) = self.dir.as_ref().filter(|_| self.memo != before) {
+            self.memo.save(dir);
+        }
     }
 
     /// The folder of the tab on screen, which is where a new terminal goes.
@@ -241,274 +446,70 @@ impl Board {
         status::folder_of(&self.model, self.selected?)
     }
 
-    /// Opens a terminal in a folder of the sidebar. It starts where the folder's last tab is.
-    pub fn new_terminal_in(&mut self, folder: Id) {
-        let last = self.model.folders.iter().find(|f| f.id == folder).and_then(|f| f.tabs.last().copied());
-        let near = last.or(self.selected).and_then(|tab| status::place(&self.model, tab));
-        let workspace = near.map(|(workspace, _)| workspace.id);
-        self.new_terminal(workspace, Some(folder));
+    // ---------- the keyboard ----------
+
+    /// Whether something lies over the window that has to be dealt with first.
+    pub fn covered(&self) -> bool {
+        self.dialog.is_some() || self.question.is_some()
     }
 
-    /// Opens a terminal in the home folder, outside every folder of the sidebar.
-    pub fn new_terminal_outside(&mut self) {
-        let home = self.model.workspaces.iter().find(|w| same_path(&w.folder, &self.home)).map(|w| w.id);
-        self.new_terminal(home, None);
-    }
-
-    fn new_terminal(&mut self, workspace: Option<Id>, folder: Option<Id>) {
-        let request = match workspace {
-            Some(workspace) => {
-                Request::NewTab { workspace, name: None, command: vec![], folder, outside: folder.is_none() }
-            }
-            None => Request::OpenFolder { path: self.home.clone(), command: vec![] },
-        };
-        self.request(request, Then::ShowTab);
-    }
-
-    /// Opens a terminal beside the one on screen.
-    pub fn new_terminal_here(&mut self) {
-        match self.current_folder().map(|folder| folder.id) {
-            Some(folder) => self.new_terminal_in(folder),
-            None => self.new_terminal_outside(),
+    /// Gives the keyboard back to what is on top.
+    pub fn settle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(question) = &self.question {
+            question.main.focus(window, cx);
+        } else if let Some(dialog) = &self.dialog {
+            dialog.focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
         }
-    }
-
-    pub fn new_folder(&mut self) {
-        self.request(Request::NewFolder { name: "New folder".to_string() }, Then::NameFolder);
-    }
-
-    /// Lets the user pick a folder on their computer to work in.
-    pub fn open_project(&mut self, cx: &mut Context<Self>) {
-        let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
-        let picked = cx.prompt_for_paths(options);
-        cx.spawn(async move |board, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            let Some(path) = paths.first().map(|path| path.to_string_lossy().into_owned()) else { return };
-            let open = Request::OpenFolder { path, command: vec![] };
-            let _ = board.update(cx, |board, _| board.request(open, Then::ShowTab));
-        })
-        .detach();
-    }
-
-    /// Asks before something is closed, if that would end what runs in it.
-    pub fn close(&mut self, what: &str, tabs: &[Id], request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        let panes = tabs.iter().filter_map(|tab| status::place(&self.model, *tab)).flat_map(|(_, tab)| tab.layout.panes());
-        let running: Vec<_> = panes.filter_map(|pane| self.model.panes.get(&pane)).filter(|p| !p.dormant && p.exit_code.is_none()).collect();
-        let busy = running.iter().any(|p| p.running.is_some() || p.state != Default::default());
-        if !busy && tabs.len() < 2 {
-            return self.send(request);
-        }
-        let stops = if running.len() == 1 { "Its terminal stops.".into() } else { format!("{} terminals stop.", running.len()) };
-        let detail = format!("{stops} The files stay as they are.");
-        let answer = window.prompt(PromptLevel::Warning, &format!("Close {what}?"), Some(&detail), &["Close", "Cancel"], cx);
-        cx.spawn(async move |board, cx| {
-            if answer.await == Ok(0) {
-                let _ = board.update(cx, |board, _| board.send(request));
-            }
-        })
-        .detach();
-    }
-
-    /// Goes to what has waited longest for the user.
-    pub fn jump(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(pane) = status::next_waiting(&self.model, self.front) else { return };
-        let Some((_, tab)) = self.model.locate(pane) else { return };
-        self.model.focus(pane);
-        self.select(tab, window, cx);
-    }
-
-    fn step_tab(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
-        let tabs = status::order(&self.model);
-        let Some(at) = tabs.iter().position(|tab| Some(*tab) == self.selected) else { return };
-        let next = (at as isize + by).rem_euclid(tabs.len() as isize) as usize;
-        self.select(tabs[next], window, cx);
+        cx.notify();
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
+        let held = stroke.modifiers;
+        if self.covered() {
+            return self.dialog_key(stroke, window, cx);
+        }
         if stroke.key == "escape" && self.menu.take().is_some() {
             cx.notify();
-        } else if self.renaming.is_some() {
-            self.rename_key(stroke, cx);
-        } else if !self.shortcut(stroke, window, cx) && !self.press(stroke, cx) {
+            return cx.stop_propagation();
+        }
+        let typing = !self.focus.is_focused(window); // In a field, which has had its turn already.
+        if typing && stroke.key == "escape" {
+            self.leave_field(window, cx);
+            return cx.stop_propagation();
+        }
+        let chord = Chord::pressed(&stroke.key, held.control, held.alt, held.shift, held.platform);
+        if let Some(action) = chord.and_then(|chord| self.keys.action(&chord)) {
+            self.run(action, window, cx);
+        } else if typing || !self.clipboard_key(stroke, window, cx) && !self.press(stroke, cx) {
             return;
         }
         cx.stop_propagation();
     }
 
-    /// The keys of the window itself. The same as before, without the user's own for now.
-    fn shortcut(&mut self, stroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Ends what is typed into a field of the window itself.
+    fn leave_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.renaming = None;
+        self.close_find(window, cx);
+        self.settle_focus(window, cx);
+    }
+
+    /// Ctrl+C and Ctrl+V as other programs have them. Without a selection Ctrl+C is for the
+    /// program in the terminal.
+    fn clipboard_key(&mut self, stroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let held = stroke.modifiers;
-        let mac = cfg!(target_os = "macos");
-        let main = if mac { held.platform && !held.shift } else { held.control && held.shift };
-        let paste = if mac { held.platform } else { held.control };
+        if MAC || !held.control || held.alt || held.shift || held.platform {
+            return false;
+        }
         match stroke.key.as_str() {
-            "tab" if held.control => self.step_tab(if held.shift { -1 } else { 1 }, window, cx),
-            "v" if paste && !held.alt => self.paste(window, cx),
-            // Without a selection, Ctrl+C is for the program.
-            "c" if paste && !held.alt => return self.front.is_some_and(|pane| self.copy(pane, cx)),
-            "t" if main => self.new_terminal_here(),
-            "o" if main => self.open_project(cx),
-            "j" if main => self.jump(window, cx),
-            "w" if main => {
-                let Some(pane) = self.front else { return true };
-                self.send(Request::ClosePane { pane });
+            "c" => self.front.is_some_and(|pane| self.copy(pane, cx)),
+            "v" => {
+                self.paste_clipboard(window, cx);
+                true
             }
-            "d" if mac && held.platform => self.split(if held.shift { Dir::Down } else { Dir::Right }),
-            "=" | "+" if !mac && held.alt && held.shift => self.split(Dir::Right),
-            "-" | "_" if !mac && held.alt && held.shift => self.split(Dir::Down),
-            _ => return false,
-        }
-        true
-    }
-
-    fn split(&mut self, dir: Dir) {
-        if let Some(pane) = self.front {
-            self.send(Request::Split { pane, dir, command: None });
-        }
-    }
-
-    // ---------- drawing ----------
-
-    /// The terminals of the tab on screen under a line that says which one it is.
-    fn stage(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = &self.look;
-        let tab = self.selected.and_then(|tab| status::place(&self.model, tab));
-        let folder = self.current_folder();
-        let title = self.selected.map(|tab| self.model.title(tab)).unwrap_or_default();
-        let header = div()
-            .h(px(48.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .id("title")
-                    .window_control_area(WindowControlArea::Drag)
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .px(px(20.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
-                    .text_size(px(12.5))
-                    .children(folder.map(|folder| {
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(7.0))
-                            .text_color(look.soft_text)
-                            .child(panel::icon("folder", 14.0, self.folder_tint(folder).unwrap_or(look.soft_text)))
-                            .child(folder.name.clone())
-                            .child(div().text_color(look.faint_text).child("/"))
-                    }))
-                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title)),
-            )
-            .children(cfg!(windows).then(|| self.window_buttons(window)));
-        let panes = tab.map(|(_, tab)| {
-            let places = places(&tab.layout, (0.0, 0.0, 1.0, 1.0));
-            let several = places.len() > 1;
-            places.into_iter().map(|(pane, place)| self.pane(pane, place, several, cx)).collect::<Vec<_>>()
-        });
-        let nothing = panes.is_none().then(|| {
-            div().size_full().flex().items_center().justify_center().text_color(look.faint_text).child("Nothing is open")
-        });
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(div().flex_1().min_h_0().relative().children(panes.into_iter().flatten()).children(nothing))
-    }
-
-    fn pane(&self, id: Id, (x, y, w, h): (f32, f32, f32, f32), several: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = &self.look;
-        let front = self.front == Some(id);
-        let state = self.model.panes.get(&id);
-        let ended = state.and_then(|pane| pane.exit_code);
-        div()
-            .id(("pane", id as usize))
-            .absolute()
-            .left(relative(x))
-            .top(relative(y))
-            .w(relative(w))
-            .h(relative(h))
-            .flex()
-            .flex_col()
-            .border_color(look.line)
-            .when(x > 0.0, |pane| pane.border_l_1())
-            .when(y > 0.0, |pane| pane.border_t_1())
-            .on_mouse_down(MouseButton::Left, cx.listener(move |board, event, window, cx| {
-                board.focus_pane(id, window, cx);
-                board.start_selecting(id, event, window);
-            }))
-            .on_mouse_move(cx.listener(move |board, event, window, cx| board.go_on_selecting(id, event, window, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |board, _, window, cx| {
-                board.focus_pane(id, window, cx);
-                // As in the Windows console.
-                if !cfg!(target_os = "macos") && !board.copy(id, cx) {
-                    board.paste(window, cx);
-                }
-            }))
-            .on_scroll(cx.listener(move |board, event, window, cx| board.scroll(id, event, window, cx)))
-            .when(several, |pane| {
-                let name = state.map(status::program_name).unwrap_or_default();
-                let color = if front { look.text } else { look.faint_text };
-                pane.child(div().flex_none().h(px(26.0)).px(px(20.0)).text_size(px(12.0)).text_color(color).truncate().child(name))
-            })
-            .child(div().flex_1().min_h_0().px(px(20.0)).py(px(4.0)).child(self.terminal(id, cx)))
-            .when(several && !front, |pane| pane.opacity(0.7))
-            .children(ended.map(|code| {
-                let text = format!("Ended with exit code {code}. Press Enter to start it again.");
-                div().flex_none().px(px(20.0)).py(px(7.0)).text_size(px(12.0)).text_color(look.soft_text).child(text)
-            }))
-    }
-
-    /// Windows draws none of its own once the title bar is ours.
-    fn window_buttons(&self, window: &Window) -> impl IntoElement {
-        let look = &self.look;
-        let full = if window.is_maximized() { "\u{e923}" } else { "\u{e922}" };
-        let buttons = [
-            ("minimize", "\u{e921}", WindowControlArea::Min),
-            ("maximize", full, WindowControlArea::Max),
-            ("close", "\u{e8bb}", WindowControlArea::Close),
-        ];
-        let (hover, red, white) = (look.hover, rgb(0xc42b1c), rgb(0xffffff));
-        div().flex().h_full().flex_none().items_start().children(buttons.map(|(id, glyph, area)| {
-            div()
-                .id(id)
-                .window_control_area(area)
-                .w(px(46.0))
-                .h(px(32.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family("Segoe Fluent Icons")
-                .text_size(px(10.0))
-                .hover(move |style| if id == "close" { style.bg(red).text_color(white) } else { style.bg(hover) })
-                .child(glyph)
-        }))
-    }
-
-    pub fn dark_or_light(&mut self, theme: &str) {
-        self.change_setting("theme", json!(theme));
-    }
-}
-
-/// Where each pane is, as parts of the whole.
-fn places(node: &Node, (x, y, w, h): (f32, f32, f32, f32)) -> Vec<(Id, (f32, f32, f32, f32))> {
-    match node {
-        Node::Leaf { pane } => vec![(*pane, (x, y, w, h))],
-        Node::Split { dir, ratio, a, b } => {
-            let (first, second) = match dir {
-                Dir::Right => ((x, y, w * ratio, h), (x + w * ratio, y, w * (1.0 - ratio), h)),
-                Dir::Down => ((x, y, w, h * ratio), (x, y + h * ratio, w, h * (1.0 - ratio))),
-            };
-            places(a, first).into_iter().chain(places(b, second)).collect()
+            _ => false,
         }
     }
 }
@@ -518,9 +519,14 @@ impl Render for Board {
         if !cx.has_active_drag() {
             self.landing = None;
         }
+        #[cfg(debug_assertions)]
+        ui::drawn::begin();
         let look = self.look.clone();
+        let lost = self.link.is_none() && self.notice.as_ref().is_some_and(|notice| notice.start_again);
         div()
             .id("board")
+            .role(Role::Application)
+            .aria_label("muxboard")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .size_full()
@@ -531,42 +537,40 @@ impl Render for Board {
             .text_size(px(13.0))
             .line_height(px(18.0))
             .cursor_default()
-            .child(self.panel(cx))
-            .child(self.stage(window, cx))
+            .children((!self.sidebar_hidden).then(|| self.panel(window, cx).into_any_element()))
+            .child(self.stage(lost, window, cx))
             .children(self.open_menu(cx))
-            .children(self.notice.clone().map(|text| {
+            .children(self.over(window, cx))
+            .children(self.notice.clone().map(|notice| {
                 div()
                     .id("notice")
+                    .role(Role::Alert)
+                    .named(notice.text.clone())
+                    .occlude()
                     .absolute()
                     .bottom(px(16.0))
                     .right(px(16.0))
-                    .max_w(px(420.0))
-                    .px(px(14.0))
-                    .py(px(9.0))
+                    .max_w(px(460.0))
+                    .pl(px(14.0))
+                    .pr(px(8.0))
+                    .py(px(8.0))
                     .rounded(px(11.0))
                     .bg(look.raised)
                     .border_1()
                     .border_color(look.strong_line)
                     .shadow_lg()
-                    .on_click(cx.listener(|board, _, _, cx| {
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().flex_1().min_w_0().child(notice.text))
+                    .when(notice.start_again, |line| {
+                        let again = ui::button("start-again", "Start again", true, &look);
+                        line.child(again.on_click(cx.listener(|board, _, window, cx| board.start_again(window, cx))))
+                    })
+                    .child(ui::sign("dismiss", "x", "Dismiss", &look).on_click(cx.listener(|board, _, _, cx| {
                         board.notice = None;
                         cx.notify();
-                    }))
-                    .child(text)
+                    })))
             }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{places, Dir, Node};
-
-    #[test]
-    fn splits_share_the_room() {
-        let leaf = |pane| Box::new(Node::Leaf { pane });
-        let right = Node::Split { dir: Dir::Down, ratio: 0.25, a: leaf(2), b: leaf(3) };
-        let tree = Node::Split { dir: Dir::Right, ratio: 0.5, a: leaf(1), b: Box::new(right) };
-        let whole = (0.0, 0.0, 1.0, 1.0);
-        assert_eq!(places(&tree, whole), [(1, (0.0, 0.0, 0.5, 1.0)), (2, (0.5, 0.0, 0.5, 0.25)), (3, (0.5, 0.25, 0.5, 0.75))]);
     }
 }

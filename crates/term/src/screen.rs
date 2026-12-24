@@ -2,14 +2,17 @@
 
 use crate::color::{mix, readable, Theme};
 use crate::keys::{self, Mods};
+use crate::mouse::{self, Mouse};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use alacritty_terminal::term::test::TermSize; // A plain size. It is public, whatever its place says.
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb};
+use std::ops::Range;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 
@@ -44,6 +47,34 @@ pub struct Cursor {
     pub shape: CursorShape,
 }
 
+/// Text that was found, from its first to its last cell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    first: Point,
+    last: Point,
+}
+
+/// A line as the program printed it, joined where it was wrapped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WholeLine {
+    pub text: String,
+    /// Which of its characters was asked for.
+    pub at: usize,
+    /// The cell of every character.
+    cells: Vec<Point>,
+}
+
+impl WholeLine {
+    pub fn part(&self, characters: &Range<usize>) -> Option<Place> {
+        Some(Place { first: *self.cells.get(characters.start)?, last: *self.cells.get(characters.end.checked_sub(1)?)? })
+    }
+}
+
+/// More matches than this are not counted.
+pub const MOST_FOUND: usize = 1000;
+/// A line that was wrapped is not read further than this many rows up and down.
+const WRAPPED_ROWS: i32 = 30;
+
 /// How much a click takes at once.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Pick {
@@ -72,10 +103,21 @@ pub struct Screen {
 impl Screen {
     pub fn new(columns: usize, rows: usize, scrollback: usize, theme: Theme) -> Screen {
         let (outbox, events) = channel();
-        // A program must not get at the clipboard: what it prints can come from anywhere.
-        let config = Config { scrolling_history: scrollback, osc52: Osc52::Disabled, ..Config::default() };
-        let term = Term::new(config, &TermSize::new(columns, rows), Outbox(outbox));
+        // `config` keeps programs from the clipboard: what they print can come from anywhere.
+        let term = Term::new(Screen::config(scrollback), &TermSize::new(columns, rows), Outbox(outbox));
         Screen { term, parser: Processor::new(), events, scrollback, theme }
+    }
+
+    fn config(scrollback: usize) -> Config {
+        Config { scrolling_history: scrollback, osc52: Osc52::Disabled, ..Config::default() }
+    }
+
+    /// Changes how many lines are kept.
+    pub fn set_scrollback(&mut self, scrollback: usize) {
+        if self.scrollback != scrollback {
+            self.scrollback = scrollback;
+            self.term.set_options(Screen::config(scrollback));
+        }
     }
 
     /// Takes in output. Returns the terminal's answers to what the program asked in it.
@@ -141,6 +183,104 @@ impl Screen {
 
     pub fn scroll_to_end(&mut self) {
         self.term.scroll_display(Scroll::Bottom);
+    }
+
+    /// How many rows it is scrolled back, and how many there are to scroll back.
+    pub fn scrolled(&self) -> (usize, usize) {
+        (self.term.grid().display_offset(), self.term.grid().history_size())
+    }
+
+    /// Whether the program wants to be told about the mouse.
+    pub fn follows_mouse(&self) -> bool {
+        self.term.mode().intersects(TermMode::MOUSE_MODE)
+    }
+
+    /// What to send the program about the mouse, if it asked for that.
+    pub fn mouse(&self, mouse: Mouse, column: usize, row: usize, mods: Mods) -> Option<Vec<u8>> {
+        mouse::bytes(mouse, column, row, mods, *self.term.mode())
+    }
+
+    /// What to send the program when the keyboard comes to it or leaves it, if it asked for that.
+    pub fn focused(&self, on: bool) -> Option<Vec<u8>> {
+        let sent: &[u8] = if on { b"\x1b[I" } else { b"\x1b[O" };
+        self.term.mode().contains(TermMode::FOCUS_IN_OUT).then(|| sent.to_vec())
+    }
+
+    // ---------- finding ----------
+
+    /// Finds text in everything there is, from the oldest to the newest. Case does not matter.
+    pub fn find(&self, text: &str) -> Vec<Place> {
+        if text.is_empty() {
+            return vec![];
+        }
+        let special = |c: char| r"\.+*?()|[]{}^$#&-~".contains(c);
+        let plain: String = text.chars().flat_map(|c| special(c).then_some('\\').into_iter().chain([c])).collect();
+        let Ok(mut pattern) = RegexSearch::new(&format!("(?i){plain}")) else { return vec![] };
+        let first = Point::new(self.term.topmost_line(), Column(0));
+        let last = Point::new(self.term.bottommost_line(), self.term.last_column());
+        // From the end, as with very many the newest are the ones to have.
+        let found = RegexIter::new(last, first, Direction::Left, &self.term, &mut pattern);
+        let mut found: Vec<Place> = found.take(MOST_FOUND).map(|found| Place { first: *found.start(), last: *found.end() }).collect();
+        found.reverse();
+        found
+    }
+
+    /// Scrolls to where a place is seen.
+    pub fn show(&mut self, place: &Place) {
+        self.term.scroll_to_point(place.first);
+    }
+
+    /// The columns that a place takes in each row on screen.
+    pub fn shown(&self, place: &Place) -> Vec<(usize, Range<usize>)> {
+        let offset = self.term.grid().display_offset() as i32;
+        let rows = (place.first.line.0 + offset).max(0)..=(place.last.line.0 + offset).min(self.term.screen_lines() as i32 - 1);
+        rows.map(|row| {
+            let line = row - offset;
+            let from = if line == place.first.line.0 { place.first.column.0 } else { 0 };
+            let to = if line == place.last.line.0 { place.last.column.0 + 1 } else { self.term.columns() };
+            (row as usize, from..to)
+        })
+        .collect()
+    }
+
+    fn point(&self, column: usize, row: usize) -> Option<Point> {
+        let inside = column < self.term.columns() && row < self.term.screen_lines();
+        inside.then(|| Point::new(Line(row as i32 - self.term.grid().display_offset() as i32), Column(column)))
+    }
+
+    /// The line at a place on screen.
+    pub fn line_at(&self, column: usize, row: usize) -> Option<WholeLine> {
+        let point = self.point(column, row)?;
+        let grid = self.term.grid();
+        let first = self.term.line_search_left(point).line.max(point.line - WRAPPED_ROWS);
+        let last = self.term.line_search_right(point).line.min(point.line + WRAPPED_ROWS);
+        let mut whole = WholeLine { text: String::new(), at: 0, cells: vec![] };
+        for line in first.0..=last.0 {
+            for column in 0..self.term.columns() {
+                let at = Point::new(Line(line), Column(column));
+                let cell = &grid[at];
+                if at == point {
+                    whole.at = whole.cells.len();
+                }
+                if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                whole.text.push(if cell.c == '\t' { ' ' } else { cell.c });
+                whole.cells.push(at);
+            }
+        }
+        Some(whole)
+    }
+
+    /// Where a link that the program made leads, and all of the text that belongs to it.
+    pub fn address_at(&self, column: usize, row: usize) -> Option<(String, Place)> {
+        let link = self.term.grid()[self.point(column, row)?].hyperlink()?;
+        let line = self.line_at(column, row)?;
+        let same = |cell: &&Point| self.term.grid()[**cell].hyperlink().as_ref() == Some(&link);
+        let at = line.at.min(line.cells.len() - 1);
+        let first = line.cells[..=at].iter().rev().take_while(same).last()?;
+        let last = line.cells[at..].iter().take_while(same).last()?;
+        Some((link.uri().to_string(), Place { first: *first, last: *last }))
     }
 
     /// What is on screen, row by row, without the blank space at the end of each.
@@ -209,6 +349,11 @@ impl Screen {
         self.rows().iter().map(|row| row.iter().map(|run| run.text.as_str()).collect()).collect()
     }
 
+    /// Everything there is, from the oldest line on, joined where lines were wrapped.
+    pub fn all_text(&self) -> String {
+        self.term.bounds_to_string(Point::new(self.term.topmost_line(), Column(0)), Point::new(self.term.bottommost_line(), self.term.last_column()))
+    }
+
     /// Where the cursor is, if it is to be seen.
     pub fn cursor(&self) -> Option<Cursor> {
         let content = self.term.renderable_content();
@@ -274,20 +419,13 @@ impl Screen {
     }
 
     /// The selected columns of each row on screen that has any.
-    pub fn selected(&self) -> Vec<(usize, std::ops::Range<usize>)> {
-        let Some(range) = self.term.selection.as_ref().and_then(|selection| selection.to_range(&self.term)) else {
-            return vec![];
-        };
-        let offset = self.term.grid().display_offset() as i32;
-        let columns = self.term.columns();
-        let rows = 0..self.term.screen_lines() as i32;
-        rows.filter(|row| (range.start.line.0..=range.end.line.0).contains(&(row - offset)))
-            .map(|row| {
-                let first = if row - offset == range.start.line.0 { range.start.column.0 } else { 0 };
-                let end = if row - offset == range.end.line.0 { range.end.column.0 + 1 } else { columns };
-                (row as usize, first..end)
-            })
-            .collect()
+    pub fn selected(&self) -> Vec<(usize, Range<usize>)> {
+        let range = self.term.selection.as_ref().and_then(|selection| selection.to_range(&self.term));
+        range.map(|range| self.shown(&Place { first: range.start, last: range.end })).unwrap_or_default()
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.term.selection.as_ref().is_some_and(|selection| !selection.is_empty())
     }
 
     /// What to send the program for a key. `text` is what the key types, if anything.

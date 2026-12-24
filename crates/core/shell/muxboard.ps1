@@ -6,6 +6,11 @@ if ($null -eq $global:MuxboardState) {
         ReadLine = $function:PSConsoleHostReadLine
         Running  = $false
     }
+    # muxboard's own checks type into real shells, and none of that belongs in anyone's history.
+    if ($env:MUXBOARD_CHECKS) {
+        Set-PSReadLineOption -HistorySaveStyle SaveNothing
+        try { Set-PSReadLineOption -PredictionSource None } catch {}
+    }
 
     function global:prompt {
         # These two have to be read before anything else runs.

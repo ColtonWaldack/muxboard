@@ -1,6 +1,6 @@
 //! The colors of the window, dark and light. Amber means "needs you" and nothing else.
 
-use gpui::{rgb, rgba, Hsla, WindowAppearance};
+use gpui::{rgb, rgba, Global, Hsla, WindowAppearance};
 use muxboard_core::config::Theme;
 use muxboard_core::model::FolderColor;
 use muxboard_term::Rgb;
@@ -18,6 +18,14 @@ pub struct Look {
     pub faint_text: Hsla,
     /// Behind selected text of a terminal.
     pub selection: Hsla,
+    /// Behind text that was found, and behind the match that is looked at.
+    pub found: Hsla,
+    pub found_here: Hsla,
+    /// Over the window while a dialog is open.
+    pub scrim: Hsla,
+    /// A switch that is on.
+    pub accent: Hsla,
+    pub on_accent: Hsla,
     pub hover: Hsla,
     pub selected: Hsla,
     pub amber: Hsla,
@@ -27,6 +35,8 @@ pub struct Look {
     /// How strongly the row on screen takes the color of its folder.
     pub tint: f32,
 }
+
+impl Global for Look {}
 
 const fn plain(hex: u32) -> Rgb {
     Rgb { r: (hex >> 16) as u8, g: (hex >> 8) as u8, b: hex as u8 }
@@ -84,6 +94,11 @@ impl Look {
             soft_text: rgb(0xb0b1b6).into(),
             faint_text: rgb(0x9a9ba1).into(),
             selection: rgb(0x3a4048).into(),
+            found: rgba(0x8fb4e340).into(),
+            found_here: rgba(0x8fb4e3a0).into(),
+            scrim: rgba(0x00000080).into(),
+            accent: rgb(0x3f7fe0).into(),
+            on_accent: rgb(0xffffff).into(),
             hover: rgba(0xffffff12).into(),
             selected: rgba(0xffffff1f).into(),
             amber: rgb(0xf0ac42).into(),
@@ -105,6 +120,11 @@ impl Look {
             soft_text: rgb(0x4f5156).into(),
             faint_text: rgb(0x62646a).into(),
             selection: rgb(0xcfdcec).into(),
+            found: rgba(0x2a67ad30).into(),
+            found_here: rgba(0x2a67ad80).into(),
+            scrim: rgba(0x00000040).into(),
+            accent: rgb(0x2467c4).into(),
+            on_accent: rgb(0xffffff).into(),
             hover: rgba(0x0000000d).into(),
             selected: rgba(0x00000016).into(),
             amber: rgb(0x8f5000).into(),

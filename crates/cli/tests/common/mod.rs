@@ -33,6 +33,9 @@ fn spawn_daemon_with(muxboard: &Path, dir: &Path, prepare: impl FnOnce(&Path, &m
     command
         .arg("daemon")
         .env("MUXBOARD_DATA_DIR", dir)
+        // What is typed here stays out of the history of the user's own shells.
+        .env("MUXBOARD_CHECKS", "1")
+        .env("HISTFILE", dir.join("history"))
         .stdin(Stdio::null())
         .stdout(Stdio::null());
     prepare(dir, &mut command);

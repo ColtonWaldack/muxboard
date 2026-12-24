@@ -3,9 +3,11 @@
 
 mod color;
 mod keys;
+mod mouse;
 mod screen;
 
 pub use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 pub use color::Theme;
 pub use keys::Mods;
-pub use screen::{Cursor, Pick, Run, Screen, Style};
+pub use mouse::{Button, Mouse};
+pub use screen::{Cursor, Pick, Place, Run, Screen, Style, WholeLine, MOST_FOUND};

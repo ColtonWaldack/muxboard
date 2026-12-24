@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+# The background process knows its window by this name.
+[[bin]]
+name = "muxboard-app"
+path = "src/main.rs"
+
 [[test]]
 name = "hidden"
 harness = false
@@ -15,7 +20,18 @@ gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 muxboard-core = { path = "../core" }
 muxboard-term = { path = "../term" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media_Audio"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Its shaders are compiled when it starts. Doing that beforehand takes the whole of Xcode.
+gpui_platform = { version = "0.3.0", default-features = false, features = ["runtime_shaders"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSGraphics", "NSSound"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
 
 [dev-dependencies]
 gpui = { version = "0.3.0", default-features = false, features = ["test-support"] }

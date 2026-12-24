@@ -11,10 +11,6 @@ use std::io::{self, BufReader};
 use std::path::Path;
 use std::sync::mpsc::{channel, Sender};
 
-/// The background process knows its window by the name of the program, which this one does not have
-/// yet. A debug build of it lets a stand-in through.
-const CLIENT: &str = if cfg!(debug_assertions) { "dev" } else { "app" };
-
 pub enum Arrived {
     Model(Model),
     Output { pane: Id, data: Vec<u8> },
@@ -31,10 +27,12 @@ pub struct Link {
 
 impl Link {
     /// Connects to the background process of a data folder, and starts it if there is none.
-    pub fn open(dir: &Path) -> io::Result<(Link, Receiver<Arrived>)> {
+    /// `client` is `app` for the window. It is let in for being the program beside the background
+    /// process, whatever it calls itself.
+    pub fn open(dir: &Path, client: &str) -> io::Result<(Link, Receiver<Arrived>)> {
         let (reader, mut writer) = Half::pair(connect_or_start(dir)?);
         let mut reader = BufReader::new(reader);
-        let hello = Request::Hello { version: PROTOCOL_VERSION, client: CLIENT.to_string() };
+        let hello = Request::Hello { version: PROTOCOL_VERSION, client: client.to_string() };
         write_frame(&mut writer, &Frame::control(&Envelope { id: 0, request: hello }))?;
         match read_frame(&mut reader)?.parse::<ServerMsg>() {
             Some(ServerMsg::Reply { ok: true, .. }) => {}

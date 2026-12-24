@@ -45,7 +45,7 @@ pub enum Theme {
 }
 
 /// What to play when an agent needs you. `System` is the sound that desktop notifications have.
-/// The window makes the others itself, in app/src/sound.ts.
+/// The window makes the others itself, in crates/window/src/sound.rs.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Sound {
@@ -96,6 +96,18 @@ impl Default for Config {
     }
 }
 
+impl Config {
+    /// With sizes that leave the window usable.
+    pub fn within_limits(self) -> Config {
+        Config {
+            font_size: self.font_size.clamp(6.0, 72.0),
+            ui_zoom: self.ui_zoom.clamp(0.5, 3.0),
+            scrollback: self.scrollback.min(100_000),
+            ..self
+        }
+    }
+}
+
 /// Loads the settings. A missing file means defaults. A file that cannot be read also means
 /// defaults, and comes with a notice for the user; the file itself is left alone.
 pub fn load(dir: &Path) -> (Config, Option<String>) {
@@ -105,12 +117,7 @@ pub fn load(dir: &Path) -> (Config, Option<String>) {
         Err(err) => return (Config::default(), Some(format!("{FILE} could not be read: {err}"))),
     };
     match serde_json::from_str::<Config>(text.trim_start_matches('\u{feff}')) {
-        Ok(mut config) => {
-            config.font_size = config.font_size.clamp(6.0, 72.0);
-            config.ui_zoom = config.ui_zoom.clamp(0.5, 3.0);
-            config.scrollback = config.scrollback.min(100_000);
-            (config, None)
-        }
+        Ok(config) => (config.within_limits(), None),
         Err(err) => (Config::default(), Some(format!("{FILE} was ignored because it is not valid: {err}"))),
     }
 }
