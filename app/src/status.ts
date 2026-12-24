@@ -184,10 +184,10 @@ export function displayPath(path: string, home: string): string {
   return same && (rest === "" || /^[\\/]/.test(rest)) ? `~${rest}` : path;
 }
 
-/** Longest a need can have waited and still be news worth a desktop notification. */
+/** Longest a need can have waited and still be news. */
 const FRESH_MS = 5_000;
 
-/** Desktop notifications for panes that have just come to need you. Remembers them in `told`. */
+/** What to say about panes that have just come to need you. Remembers them in `told`. */
 export function announcements(model: Model, told: Set<string>, now: number): { title: string; body: string }[] {
   return sections(model).flatMap(({ folder, tabs }) => tabs.flatMap((place) =>
     panesOf(model, [place.tab]).flatMap((pane) => {

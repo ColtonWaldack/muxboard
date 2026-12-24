@@ -30,7 +30,8 @@ Use a repo you can throw away for the worktree part.
 **Agents**
 - [ ] In the settings, under Agents, switch on Claude Code. Start `claude` in a pane.
 - [ ] Give it something to do and switch to another tab. Its row takes the name of the session and shows it working, then waiting, with its own words.
-- [ ] Put the window behind another one. When the agent needs you, the desktop shows one notification. With `"notification_sound": true` it makes a sound.
+- [ ] Put the window behind another one. When the agent needs you, the desktop shows one notification.
+- [ ] In the settings, under Agents, choose a sound: it plays at once. It plays again when an agent in another tab needs you, also while the window is behind another one, and before you have clicked in a window that was just opened. "System default" comes with the notification.
 - [ ] Shift+Enter in the agent's prompt starts a new line.
 - [ ] The same with Codex. It asks you to approve the hooks with `/hooks` first.
 - [ ] Switch both off again: their own settings are as they were before.

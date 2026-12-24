@@ -48,7 +48,7 @@ Everything is in one window: text and fonts, your shell and editor, which agents
 - **Status you can trust.** It comes from the agent's own hooks (Claude Code and Codex) or from standard notification sequences. It is never guessed from output.
 - **Terminals that outlive the window.** Close the window, or lose it to a crash, and your agents keep working. Open it again and everything is where it was.
 - **Split panes** with a draggable divider, full keyboard control, and a command palette for the rest.
-- **Desktop notifications** when an agent needs you and you are looking elsewhere.
+- **Hear when an agent needs you.** Choose from eight sounds or the system's own. A desktop notification comes as well while you are in another app.
 - **Project commands** in a `.muxboard.json`, which run only after you have approved the file.
 - **Scriptable.** `muxboard notify`, `split`, `tab` and `status` work from any script or hook. None of them can type into a terminal.
 - **Clickable paths.** Ctrl+click (⌘click) opens `src/main.rs:42` in your editor at that line.
@@ -182,12 +182,12 @@ The settings window writes this file, and *Open config.json* in it opens it. You
   "shell": ["pwsh.exe", "-NoLogo"],
   "shell_integration": true,
   "start": [{ "name": "Claude Code", "command": "claude" }, { "name": "Codex", "command": "codex" }],
-  "notification_sound": false,
+  "notification_sound": "chime",
   "keymap": { "split_right": "ctrl+shift+r", "close_pane": null }
 }
 ```
 
-`start` is what the new worktree dialog offers besides a shell. For an `editor` that muxboard does not know, say where the file goes: `["idea", "--line", "{line}", "{file}"]`. The names for `keymap` are at the top of [`keymap.ts`](app/src/keymap.ts).
+`start` is what the new worktree dialog offers besides a shell. For an `editor` that muxboard does not know, say where the file goes: `["idea", "--line", "{line}", "{file}"]`. `notification_sound` is `none`, `system`, `chime`, `bell`, `ping`, `marimba`, `pluck`, `knock`, `pop` or `rise`. The names for `keymap` are at the top of [`keymap.ts`](app/src/keymap.ts).
 
 Shell integration is how muxboard knows a terminal's folder and running command. It works in PowerShell, bash, zsh, and bash or zsh inside WSL, after your own startup files.
 

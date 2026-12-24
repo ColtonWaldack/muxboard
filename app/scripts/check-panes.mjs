@@ -1,11 +1,11 @@
 // End-to-end check of the interface against a real daemon and real shells, in a headless
 // browser. Build the daemon first (cargo build -p muxboard), then:  node scripts/check-panes.mjs
 
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { sleep, until } from "./browser.mjs";
-import { check, daemon, front, model, page, paneCount, prompt, root, runChecks, runs, shows, sidebar, tab, tool, url, windows } from "./live.mjs";
+import { check, daemon, data, front, listen, model, page, paneCount, prompt, root, runChecks, runs, shows, sidebar, tab, tool, url, windows } from "./live.mjs";
 
 const second = join(root, "second-folder");
 const third = join(root, "third-folder");
@@ -107,6 +107,41 @@ await runChecks(async () => {
     for (const pane of [two, three]) await page.click(`[data-pane="${pane}"] .host`);
     await page.click(`[data-pane="${one}"] .host`);
     await page.until("document.querySelector('.foot .n').hidden", "nothing left to do");
+  });
+
+  await check("a sound calls for an agent in another pane, once, and also while the window is in use", async () => {
+    const file = join(data, "config.json");
+    const choose = async (notification_sound) => {
+      writeFileSync(file, JSON.stringify({ ...(existsSync(file) && JSON.parse(readFileSync(file, "utf8"))), notification_sound }));
+      await page.eval("void dispatchEvent(new Event('focus'))"); // As if back from an editor.
+      await sleep(300);
+    };
+    const settle = async (pane) => {
+      for (const id of [pane, one]) await page.click(`[data-pane="${id}"] .host`);
+      await page.until("document.querySelector('.foot .n').hidden", "nothing left to do");
+    };
+    await listen();
+    tool(two, ["notify", "in silence"]);
+    await page.until(`${stateOf(two)} === "needs"`, "the need");
+    await settle(two);
+    if (await page.eval("heard.length")) throw new Error("no sound was chosen, and there was one");
+    await choose("pop");
+    tool(two, ["notify", "listen"]);
+    await page.until("heard.length === 1 && heard[0].currentTime > 0", "the sound");
+    tool(two, ["notify", "listen again"]); // The same alarm, with other words.
+    tool(one, ["notify", "right here"]); // In front of the user.
+    await sleep(300);
+    if (await page.eval("heard.length") !== 1) throw new Error("it was heard again");
+    await page.until("heard[0].state === 'closed'", "it to let go of the speakers");
+    await settle(two);
+    await choose("system");
+    await page.eval("window.notices = [], document.hasFocus = () => false, dispatchEvent(new Event('blur')), 0");
+    tool(two, ["notify", "while away"]);
+    await page.until("window.notices.length > 0", "a notification");
+    if (!(await page.eval("notices.every((notice) => notice.sound) && heard.length === 1"))) throw new Error("the sound is not the notification's own");
+    await page.eval("delete document.hasFocus, dispatchEvent(new Event('focus')), 0");
+    await settle(two);
+    await choose("none");
   });
 
   await check("a pane that shrinks does not cover the one beside it", async () => {

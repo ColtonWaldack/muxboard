@@ -48,7 +48,7 @@ export async function startBrowser(port, scale = 1) {
   if (!exe) throw new Error("No browser found. Set MB_BROWSER to a Chromium-based browser.");
   const profile = mkdtempSync(join(tmpdir(), "mb-browser-"));
   const child = spawn(exe, [
-    "--headless=new", "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--enable-unsafe-swiftshader",
+    "--headless=new", "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--mute-audio", "--enable-unsafe-swiftshader",
     `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, "--window-size=1440,900", `--force-device-scale-factor=${scale}`, "about:blank",
   ], { windowsHide: true, stdio: "ignore" });
   process.on("exit", () => child.kill());

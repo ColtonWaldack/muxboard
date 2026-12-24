@@ -13,6 +13,7 @@ import { type Item, openPalette } from "./palette.ts";
 import { Panes } from "./panes.ts";
 import { showSettings } from "./settings.ts";
 import { Sidebar } from "./sidebar.ts";
+import { play } from "./sound.ts";
 import {
   announcements, displayPath, focusIn, isRunning, longestWaiting, moveTab, nearest, order, panesOf, type Place, placeOf, tabTitle, tabWith, whereOf,
 } from "./status.ts";
@@ -203,12 +204,18 @@ function applyInFlight(): void {
   if (tab && ratioInFlight) setRatio(tab.layout, ratioInFlight.path, ratioInFlight.ratio);
 }
 
-/** Needs already announced on the desktop. */
+/** Needs already announced on the desktop, and those already heard. */
 const told = new Set<string>();
+const heard = new Set<string>();
 
 function announce(): void {
-  if (!model || document.hasFocus()) return;
-  for (const { title, body } of announcements(model, told, Date.now())) backend.notify(title, body, config.notification_sound);
+  if (!model) return;
+  const now = Date.now();
+  const sound = config.notification_sound;
+  // A tab out of sight can need you while you use the window.
+  if (announcements(model, heard, now).length > 0) play(sound);
+  if (document.hasFocus()) return;
+  for (const { title, body } of announcements(model, told, now)) backend.notify(title, body, sound === "system");
 }
 
 // ---------- actions ----------

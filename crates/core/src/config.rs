@@ -1,6 +1,6 @@
 //! The user's settings: `config.json` in the data folder.
 
-use serde::{Deserialize, Serialize};
+use serde::{de::Error, Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -13,8 +13,8 @@ pub struct Config {
     /// Key overrides by action name, such as `"split_right": "ctrl+shift+r"`.
     /// Null removes the default binding.
     pub keymap: BTreeMap<String, Option<String>>,
-    /// Play a sound with desktop notifications.
-    pub notification_sound: bool,
+    #[serde(deserialize_with = "sound")]
+    pub notification_sound: Sound,
     /// The shell for new terminals, with its arguments. Empty means the system's own.
     pub shell: Vec<String>,
     /// What a new worktree can start with, besides a shell.
@@ -33,6 +33,32 @@ pub struct Config {
     pub shell_integration: bool,
 }
 
+/// What to play when an agent needs you. `System` is the sound that desktop notifications have.
+/// The window makes the others itself, in app/src/sound.ts.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Sound {
+    None,
+    System,
+    Chime,
+    Bell,
+    Ping,
+    Marimba,
+    Pluck,
+    Knock,
+    Pop,
+    Rise,
+}
+
+/// Up to 0.3 there was one sound, which was on or off.
+fn sound<'de, D: Deserializer<'de>>(from: D) -> Result<Sound, D::Error> {
+    match Value::deserialize(from)? {
+        Value::Bool(true) => Ok(Sound::System),
+        Value::Bool(false) => Ok(Sound::None),
+        name => Sound::deserialize(name).map_err(D::Error::custom),
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Start {
     pub name: String,
@@ -44,7 +70,7 @@ impl Default for Config {
         let start = |name: &str, command: &str| Start { name: name.into(), command: command.into() };
         Config {
             keymap: BTreeMap::new(),
-            notification_sound: false,
+            notification_sound: Sound::None,
             shell: vec![],
             start: vec![start("Claude Code", "claude"), start("Codex", "codex")],
             font_family: String::new(),
@@ -141,9 +167,19 @@ mod tests {
 
     #[test]
     fn settings_left_out_keep_their_defaults() {
-        let (config, _) = load(&dir_with("partial", Some(r#"{"notification_sound":true}"#)));
-        assert_eq!(config, Config { notification_sound: true, ..Config::default() });
+        let (config, _) = load(&dir_with("partial", Some(r#"{"notification_sound":"bell"}"#)));
+        assert_eq!(config, Config { notification_sound: Sound::Bell, ..Config::default() });
         assert!(config.shell_integration);
+    }
+
+    #[test]
+    fn the_sound_is_one_of_a_list_and_can_still_be_on_or_off_as_it_was_before() {
+        let read = |sound: &str| load(&dir_with("sound", Some(&format!(r#"{{"notification_sound":{sound}}}"#))));
+        for (written, sound) in [(r#""marimba""#, Sound::Marimba), (r#""none""#, Sound::None), ("true", Sound::System), ("false", Sound::None)] {
+            assert_eq!(read(written), (Config { notification_sound: sound, ..Config::default() }, None), "{written}");
+        }
+        let (_, notice) = read(r#""loud""#);
+        assert!(notice.as_ref().is_some_and(|text| text.contains("loud") && text.contains("marimba")), "it says what there is: {notice:?}");
     }
 
     #[test]
@@ -171,10 +207,10 @@ mod tests {
     #[test]
     fn a_change_leaves_everything_else_in_the_file() {
         let dir = dir_with("change", Some(r#"{"no_such_setting":14,"font_size":16,"shell":["bash"]}"#));
-        change(&dir, changes(r#"{"font_size":18.5,"notification_sound":true}"#)).unwrap();
+        change(&dir, changes(r#"{"font_size":18.5,"notification_sound":"chime"}"#)).unwrap();
         let (config, notice) = load(&dir);
         let shell = vec!["bash".to_string()];
-        assert_eq!((config, notice), (Config { font_size: 18.5, notification_sound: true, shell, ..Config::default() }, None));
+        assert_eq!((config, notice), (Config { font_size: 18.5, notification_sound: Sound::Chime, shell, ..Config::default() }, None));
         assert!(std::fs::read_to_string(dir.join(FILE)).unwrap().contains("no_such_setting"));
     }
 

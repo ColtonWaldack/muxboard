@@ -2,6 +2,7 @@
 // dev/ holds two more that run in an ordinary browser page.
 
 import type { Id, Model } from "./model.ts";
+import type { Sound } from "./sound.ts";
 
 export type Reply = { type: "reply"; id: number; ok: boolean; error?: string; data?: unknown };
 export type ServerMsg = Reply | { type: "model"; model: Model } | { type: "disconnected" };
@@ -11,7 +12,7 @@ export type Environment = { home: string; platform: string };
 /** The user's settings. Mirrors `Config` in crates/core/src/config.rs, which says what they mean. */
 export type Config = {
   keymap: Record<string, string | null>;
-  notification_sound: boolean;
+  notification_sound: Sound;
   start: { name: string; command: string }[];
   font_family: string;
   font_size: number;
@@ -40,7 +41,7 @@ export type Settings = {
 
 /** Used only when there is no background process to ask. */
 export const DEFAULT_CONFIG: Config = {
-  keymap: {}, notification_sound: false, start: [], font_family: "", font_size: 13, ui_zoom: 1, scrollback: 10_000,
+  keymap: {}, notification_sound: "none", start: [], font_family: "", font_size: 13, ui_zoom: 1, scrollback: 10_000,
   shell: [], editor: [], shell_integration: true,
 };
 
@@ -78,7 +79,7 @@ export interface Backend {
   running(): Promise<boolean>;
   /** Ends the background process, whatever version it is. */
   stopDaemon(): Promise<void>;
-  /** Shows a desktop notification. */
+  /** Shows a desktop notification, with the system's own sound or silently. */
   notify(title: string, body: string, sound: boolean): void;
   /** Calls `ask` when the user wants to close the window, which stays open until `closeWindow`. */
   onCloseRequested(ask: () => void): void;

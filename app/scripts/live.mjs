@@ -96,6 +96,11 @@ export function tool(pane, args, input = {}) {
   if (status !== 0) throw new Error(`muxboard ${args.join(" ")} failed: ${stderr}`);
 }
 
+/** Keeps a list of the sounds that the page starts, in `window.heard`. */
+export const listen = () => page.eval(`void (window.heard = [], window.AudioContext = class extends AudioContext {
+  constructor() { super(); heard.push(this); }
+})`);
+
 /** Runs all the checks, then stops and removes everything. */
 export async function runChecks(checks) {
   try {

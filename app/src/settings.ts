@@ -5,6 +5,7 @@ import { show } from "./dialogs.ts";
 import { h, icon } from "./dom.ts";
 import { type ActionId, chordOf, defaults, keyLabel, parseChord, rebind, resolve } from "./keymap.ts";
 import { search } from "./search.ts";
+import { NOTES, play, type Sound } from "./sound.ts";
 import type { AgentLink, Config } from "./wire.ts";
 
 export type SettingsHooks = {
@@ -48,7 +49,7 @@ export function showSettings(
   const input = (id: string, props: Record<string, unknown>) =>
     h("input", { class: "in", id, autocomplete: "off", spellcheck: "false", "aria-describedby": `${id}-help`, ...props });
   /** Saves a field once it is changed, then shows what was saved. `changes` can say what is wrong instead. */
-  const bind = (field: HTMLInputElement, draw: () => void, changes: () => Partial<Config> | string): HTMLInputElement => {
+  const bind = <T extends HTMLElement>(field: T, draw: () => void, changes: () => Partial<Config> | string): T => {
     draw();
     field.addEventListener("change", async () => {
       const wanted = changes();
@@ -62,10 +63,6 @@ export function showSettings(
     const field = input(id, { type: "number", min, max, step });
     return bind(field, () => { field.value = String(read()); },
       () => (field.value === "" ? {} : changes(Math.min(max, Math.max(min, field.valueAsNumber)))));
-  };
-  const toggle = (id: string, key: "notification_sound" | "shell_integration") => {
-    const field = input(id, { class: "switch", type: "checkbox", role: "switch" });
-    return bind(field, () => { field.checked = config[key]; }, () => ({ [key]: field.checked }));
   };
   const command = (id: string, key: "shell" | "editor", placeholder: string, known: string[]) => {
     const field = input(id, { placeholder, list: `${id}-known` });
@@ -88,11 +85,12 @@ export function showSettings(
   ];
 
   // ---------- terminal ----------
+  const follow = input("set-integration", { class: "switch", type: "checkbox", role: "switch" });
+  bind(follow, () => { follow.checked = config.shell_integration; }, () => ({ shell_integration: follow.checked }));
   const terminal = [
     row("set-shell", "Shell", "For new terminals. Put quotes around a path with spaces.",
       ...command("set-shell", "shell", "System default", SHELLS[platform] ?? [])),
-    row("set-integration", "Follow the shell", "Lets it report its folder and the command in progress. For new terminals.",
-      toggle("set-integration", "shell_integration")),
+    row("set-integration", "Follow the shell", "Lets it report its folder and the command in progress. For new terminals.", follow),
     row("set-scrollback", "Scrollback", "How many lines each terminal keeps.",
       number("set-scrollback", [0, 100_000, 1000], () => config.scrollback, (lines) => ({ scrollback: Math.round(lines) }))),
     row("set-editor", "Editor", "Opens the files you click. {file} and {line} say where they go, if it needs that.",
@@ -148,9 +146,21 @@ export function showSettings(
       startList.querySelector<HTMLElement>(":scope > div:last-of-type input")?.focus();
     } }, icon("plus"), "Add"));
   drawStarts();
+
+  const named = (sound: string) => h("option", { value: sound }, sound[0].toUpperCase() + sound.slice(1));
+  const sounds = h("select", { class: "in", id: "set-sound", "aria-describedby": "set-sound-help" },
+    named("none"), h("option", { value: "system" }, "System default"), ...Object.keys(NOTES).map(named));
+  const again = h("button", { class: "btn", onclick: () => play(sounds.value as Sound) }, "Play");
+  bind(sounds, () => {
+    sounds.value = config.notification_sound;
+    again.disabled = !(sounds.value in NOTES);
+  }, () => ({ notification_sound: sounds.value as Sound }));
+  sounds.addEventListener("change", () => play(sounds.value as Sound));
+
   const agents = [
     links,
-    row("set-sound", "Sound", "Played with the notification when one needs you and the window is not in use.", toggle("set-sound", "notification_sound")),
+    row("set-sound", "Sound", "Plays when an agent in another pane needs you. The system default plays only while you use another app.",
+      h("div", { class: "pick" }, sounds, icon("caret")), again),
     h("h3", {}, "New worktrees can start with"),
     startList,
   ];

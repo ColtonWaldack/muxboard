@@ -5,7 +5,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { sleep, until } from "./browser.mjs";
-import { agents, check, data, front, page, paneCount, prompt, root, runChecks, runs, shows, url, windows } from "./live.mjs";
+import { agents, check, data, front, listen, page, paneCount, prompt, root, runChecks, runs, shows, url, windows } from "./live.mjs";
 
 const work = join(root, "work place");
 mkdirSync(join(work, "src"), { recursive: true });
@@ -298,6 +298,48 @@ await runChecks(async () => {
     await page.until("document.querySelector('#set-claude:not(:checked):enabled')", "it to be off");
     if (hooks()) throw new Error("the hooks are still there");
     if (!(await page.eval("document.querySelector('#set-codex').disabled"))) throw new Error("it offers an agent that is not there");
+  });
+
+  await check("a sound is chosen from a list and heard at once", async () => {
+    await listen();
+    const choose = (sound) => page.eval(`(() => {
+      const list = document.querySelector("#set-sound");
+      list.value = "${sound}";
+      list.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    const play = "document.querySelector('#set-sound').closest('.row').querySelector('.btn')";
+    if (!(await page.eval(`document.querySelector("#set-sound").value === "none" && ${play}.disabled`))) throw new Error("there is a sound already");
+    // One after the other, so that muxboard's background process is seen to know them all.
+    const sounds = await page.eval("[...document.querySelector('#set-sound').options].map((option) => option.value)");
+    if (sounds.length < 8) throw new Error(`only ${sounds}`);
+    for (const sound of sounds.toReversed()) {
+      await choose(sound);
+      await until(() => saved().notification_sound === sound, `${sound} to be saved`);
+    }
+    const heard = await page.eval("heard.length");
+    if (heard !== sounds.length - 2) throw new Error(`heard ${heard} of ${sounds.length - 2}`); // Not "none" and the system's.
+    await choose("pop");
+    await page.until(`!${play}.disabled`, "the button");
+    await sleep(500); // The same sound twice at once is played once.
+    await page.eval(`${play}.click()`);
+    if ((await page.eval("heard.length")) !== heard + 2) throw new Error("the button plays nothing");
+  });
+
+  await check("every sound can be heard, does not crackle, and is short", async () => {
+    const wrong = await page.eval(`import("/src/sound.ts").then(async ({ compose, NOTES }) => {
+      const wrong = [];
+      for (const sound of Object.keys(NOTES)) {
+        const audio = new OfflineAudioContext(1, 48000 * 4, 48000);
+        const seconds = compose(audio, sound);
+        const wave = (await audio.startRendering()).getChannelData(0);
+        const peak = wave.reduce((most, one) => Math.max(most, Math.abs(one)), 0);
+        const first = wave.findIndex((one) => Math.abs(one) > 0.02) / 48000;
+        const last = wave.findLastIndex((one) => Math.abs(one) > 0.002) / 48000;
+        if (peak < 0.15 || peak > 0.9 || first < 0 || first > 0.05 || last > seconds || seconds > 2) wrong.push({ sound, peak, first, last, seconds });
+      }
+      return wrong;
+    })`);
+    if (wrong.length) throw new Error(JSON.stringify(wrong));
   });
 
   await check("a key is changed by pressing it, and taken from what had it", async () => {

@@ -22,7 +22,7 @@ export const browserWindow: Pick<Backend, Stands> = {
   setZoom() {},
   running: async () => false,
   stopDaemon: async () => record("stopped", true),
-  notify: (title, body) => record("notices", { title, body }),
+  notify: (title, body, sound) => record("notices", { title, body, sound }),
   // Fire this event from the console to act out closing the window.
   onCloseRequested: (ask) => addEventListener("mb-close-requested", ask),
   closeWindow: () => void (document.documentElement.dataset.closed = "true"),
