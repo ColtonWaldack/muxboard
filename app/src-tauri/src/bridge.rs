@@ -36,7 +36,7 @@ pub fn connect(channel: Channel<InvokeResponseBody>, bridge: State<'_, Bridge>) 
         let _ = write_frame(&mut old, &Frame::control(&Envelope { id: 0, request: Request::Bye }));
     }
     let dir = paths::data_dir();
-    let stream = crate::launch::connect_or_start(&dir).map_err(|err| err.to_string())?;
+    let stream = muxboard_core::launch::connect_or_start(&dir).map_err(|err| err.to_string())?;
     let (reader, mut writer) = Half::pair(stream);
     let mut reader = BufReader::new(reader);
 

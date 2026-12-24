@@ -47,6 +47,20 @@ A debug build takes a client that calls itself `dev` for the window, which is ho
 
 On Windows, `MUXBOARD_TEST_WSL=1` adds the tests that need a WSL distribution named Ubuntu. Run those by themselves with `cargo test wsl`: WSL is slow to answer while every other test is running.
 
+## The native window
+
+`crates/window` is to replace the window in `app`. It draws with [GPUI](https://gpui.rs) and needs no web view and no Node. `crates/term` keeps what is on a terminal's screen, with Alacritty's terminal, and draws nothing.
+
+```sh
+cargo build -p muxboard
+cargo run -p muxboard-window                  # try it, with MUXBOARD_DATA_DIR set to a folder of its own
+cargo test -p muxboard-term -p muxboard-window
+```
+
+One of these tests, `hidden`, draws the real window without showing it and leaves pictures of it in `MB_SHOTS`. With `MB_MUXBOARD` set to a debug build of `muxboard` it also types into a real shell.
+
+Still to come from the old window: the settings page, the user's own keys, find, links, the command palette, worktrees and project commands, notifications and sounds, dragging the line between two panes, dropping files, and text that is composed, such as Japanese.
+
 ## Pictures
 
 ```sh

@@ -27,7 +27,7 @@ fn another_program_can_run_read_approve_and_close_nothing() {
     let text = String::new;
     let refused = [
         Request::OpenFolder { path, command: command.clone() },
-        Request::NewTab { workspace: 1, name: None, command: command.clone(), folder: None },
+        Request::NewTab { workspace: 1, name: None, command: command.clone(), folder: None, outside: false },
         Request::Split { pane: 1, dir: Dir::Right, command: Some(command) },
         Request::WorktreeCreate { repo: 1, branch: text(), base: text(), start: Some(text()) },
         Request::WorktreeRemove { workspace: 1, force: true },

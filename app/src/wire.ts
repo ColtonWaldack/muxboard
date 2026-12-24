@@ -18,6 +18,8 @@ export type Config = {
   font_size: number;
   ui_zoom: number;
   scrollback: number;
+  theme: "dark" | "light" | "system";
+  folder_colors: boolean;
   shell: string[];
   editor: string[];
   shell_integration: boolean;
@@ -41,7 +43,7 @@ export type Settings = {
 
 /** Used only when there is no background process to ask. */
 export const DEFAULT_CONFIG: Config = {
-  keymap: {}, notification_sound: "none", start: [], font_family: "", font_size: 13, ui_zoom: 1, scrollback: 10_000,
+  keymap: {}, notification_sound: "none", start: [], font_family: "", font_size: 13, ui_zoom: 1, scrollback: 10_000, theme: "dark", folder_colors: true,
   shell: [], editor: [], shell_integration: true,
 };
 

@@ -26,11 +26,22 @@ pub struct Config {
     pub ui_zoom: f32,
     /// How many lines each terminal keeps to scroll back to.
     pub scrollback: u32,
+    pub theme: Theme,
+    /// Whether the sidebar shows the colors of its folders.
+    pub folder_colors: bool,
     /// The program that opens files, with its arguments. `{file}` and `{line}` stand for what
     /// was clicked. Empty means VS Code if it is there, else a plain text editor.
     pub editor: Vec<String>,
     /// Let shells report their folder and the command in progress. Applies to new terminals.
     pub shell_integration: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    Dark,
+    Light,
+    System,
 }
 
 /// What to play when an agent needs you. `System` is the sound that desktop notifications have.
@@ -77,6 +88,8 @@ impl Default for Config {
             font_size: 13.0,
             ui_zoom: 1.0,
             scrollback: 10_000,
+            theme: Theme::Dark,
+            folder_colors: true,
             editor: vec![],
             shell_integration: true,
         }
@@ -180,6 +193,15 @@ mod tests {
         }
         let (_, notice) = read(r#""loud""#);
         assert!(notice.as_ref().is_some_and(|text| text.contains("loud") && text.contains("marimba")), "it says what there is: {notice:?}");
+    }
+
+    #[test]
+    fn the_window_is_dark_and_its_folders_colored_unless_the_user_says_otherwise() {
+        let read = |text| load(&dir_with("look", Some(text))).0;
+        assert_eq!((read("{}").theme, read("{}").folder_colors), (Theme::Dark, true));
+        let own = read(r#"{"theme":"system","folder_colors":false}"#);
+        assert_eq!((own.theme, own.folder_colors), (Theme::System, false));
+        assert_eq!(read(r#"{"theme":"light"}"#).theme, Theme::Light);
     }
 
     #[test]

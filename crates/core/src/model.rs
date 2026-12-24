@@ -75,6 +75,26 @@ pub struct Tab {
     pub statuses: BTreeMap<String, String>,
 }
 
+/// What tells a folder apart in the sidebar. Amber is not among them: it means "needs you".
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderColor {
+    /// Nobody chose yet. `settle` picks one.
+    #[default]
+    Unset,
+    None,
+    Blue,
+    Green,
+    Purple,
+    Teal,
+    Pink,
+}
+
+impl FolderColor {
+    pub const CHOICES: [FolderColor; 5] =
+        [FolderColor::Blue, FolderColor::Green, FolderColor::Purple, FolderColor::Teal, FolderColor::Pink];
+}
+
 /// A folder in the sidebar. It holds tabs from anywhere, in the order they are shown.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Folder {
@@ -89,7 +109,16 @@ pub struct Folder {
     #[serde(default)]
     pub collapsed: bool,
     #[serde(default)]
+    pub color: FolderColor,
+    #[serde(default)]
     pub tabs: Vec<Id>,
+}
+
+impl Folder {
+    fn new(id: Id, name: &str) -> Folder {
+        let (root, color) = (None, FolderColor::Unset);
+        Folder { id, name: name.trim().to_string(), root, own: true, collapsed: false, color, tabs: vec![] }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -209,7 +238,7 @@ impl Node {
     }
 }
 
-fn base_name(path: &str) -> String {
+pub(crate) fn base_name(path: &str) -> String {
     let trimmed = path.trim_end_matches(['/', '\\']);
     trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).to_string()
 }
@@ -411,8 +440,8 @@ impl Model {
     /// Makes an empty folder, at the top where it is seen.
     pub fn new_folder(&mut self, name: &str) -> Id {
         let id = self.id();
-        let folder = Folder { id, name: name.trim().to_string(), root: None, own: true, collapsed: false, tabs: vec![] };
-        self.folders.insert(0, folder);
+        self.folders.insert(0, Folder::new(id, name));
+        self.color_folders();
         id
     }
 
@@ -436,6 +465,18 @@ impl Model {
 
     pub fn collapse_folder(&mut self, folder: Id, collapsed: bool) -> bool {
         self.folder_mut(folder).map(|folder| folder.collapsed = collapsed).is_some()
+    }
+
+    pub fn color_folder(&mut self, folder: Id, color: FolderColor) -> bool {
+        self.folder_mut(folder).map(|folder| folder.color = color).is_some()
+    }
+
+    /// Gives every folder without a color the one that is used least.
+    fn color_folders(&mut self) {
+        while let Some(at) = self.folders.iter().position(|f| f.color == FolderColor::Unset) {
+            let used = |color: &FolderColor| self.folders.iter().filter(|f| f.color == *color).count();
+            self.folders[at].color = FolderColor::CHOICES.into_iter().min_by_key(used).expect("there are choices");
+        }
     }
 
     pub fn move_folder(&mut self, folder: Id, index: usize) -> bool {
@@ -486,6 +527,7 @@ impl Model {
             self.list_mut(folder).into_iter().for_each(|tabs| tabs.push(tab));
         }
         self.folders.retain(|f| f.own || !f.tabs.is_empty());
+        self.color_folders();
     }
 
     /// The folder that a repo's tabs go into. It is made if there is none.
@@ -495,7 +537,7 @@ impl Model {
             return folder.id;
         }
         let id = self.id();
-        self.folders.push(Folder { id, name, root: Some(root.to_string()), own: false, collapsed: false, tabs: vec![] });
+        self.folders.push(Folder { root: Some(root.to_string()), own: false, ..Folder::new(id, &name) });
         id
     }
 
@@ -888,6 +930,41 @@ mod tests {
         assert_eq!(sidebar(&m), " | a:  | b:  | c: ");
         assert!(m.collapse_folder(last, true) && m.folders[2].collapsed);
         assert!(!m.move_folder(999, 0) && !m.collapse_folder(999, true));
+    }
+
+    #[test]
+    fn every_folder_gets_a_color_of_its_own_until_they_run_out() {
+        let (mut m, ..) = with_repo();
+        for name in ["d", "c", "b", "a"] {
+            m.new_folder(name);
+        }
+        let colors: BTreeSet<FolderColor> = m.folders.iter().map(|f| f.color).collect();
+        assert_eq!(colors, FolderColor::CHOICES.into());
+        m.new_folder("one more");
+        assert!(FolderColor::CHOICES.contains(&m.folders[0].color));
+    }
+
+    #[test]
+    fn the_user_can_choose_a_folders_color_or_none() {
+        let mut m = Model::default();
+        let folder = m.new_folder("a");
+        for color in [FolderColor::Pink, FolderColor::None] {
+            assert!(m.color_folder(folder, color));
+            m.settle();
+            assert_eq!(m.folders[0].color, color);
+        }
+        assert!(!m.color_folder(999, FolderColor::Pink));
+    }
+
+    #[test]
+    fn folders_from_before_colors_get_one() {
+        let mut m = Model::default();
+        m.new_folder("a");
+        let mut json = serde_json::to_value(&m).unwrap();
+        json["folders"][0].as_object_mut().unwrap().remove("color");
+        let mut old: Model = serde_json::from_value(json).unwrap();
+        old.settle();
+        assert!(FolderColor::CHOICES.contains(&old.folders[0].color));
     }
 
     #[test]

@@ -2,7 +2,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
-mod launch;
 
 use muxboard_core::ipc::{self, Client};
 use muxboard_core::protocol::PROTOCOL_VERSION;

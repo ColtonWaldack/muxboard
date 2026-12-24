@@ -1,0 +1,372 @@
+//! One terminal on screen: its size, its drawing, and what is typed into it.
+
+use crate::board::{now, Board};
+use crate::look::{hsla, Look};
+use gpui::{prelude::*, *};
+use muxboard_core::model::Id;
+use muxboard_core::protocol::Request;
+use muxboard_term::{CursorShape, Mods, Pick, Screen, Style as CellStyle};
+use std::time::{Duration, Instant};
+
+/// Output is reported as dealt with in portions of this size. The daemon allows 1 MB to be open.
+const ACK_BYTES: usize = 128 * 1024;
+/// How long the size has to hold still before the program in the pane is told about it.
+const SETTLE: Duration = Duration::from_millis(40);
+/// Between the two sizes that make a full-screen program repaint. Sent together, it sees only the
+/// last one, which is the one it already had.
+const NUDGE: Duration = Duration::from_millis(150);
+/// The daemon keeps 2 MB per pane. A replay near that size may have lost its beginning.
+const REPLAY_MAYBE_CUT: usize = 2 * 1024 * 1024 - 8192;
+/// Scrolling by one notch of a wheel.
+const NOTCH_LINES: f32 = 3.0;
+
+pub struct Pane {
+    pub screen: Screen,
+    attached: bool,
+    unacknowledged: usize,
+    /// Where its text was last drawn.
+    area: Bounds<Pixels>,
+    /// Parts of a line that a touchpad has scrolled.
+    scrolled: f32,
+    settling: Option<Task<()>>,
+    holding: Option<Task<()>>,
+}
+
+impl Pane {
+    pub fn new(scrollback: usize, look: &Look) -> Pane {
+        let screen = Screen::new(80, 24, scrollback, look.terminal.clone());
+        Pane { screen, attached: false, unacknowledged: 0, area: Bounds::default(), scrolled: 0.0, settling: None, holding: None }
+    }
+}
+
+/// The font of terminals and the size of its letters.
+#[derive(Clone)]
+pub struct Letters {
+    font: Font,
+    size: Pixels,
+    pub cell: Size<Pixels>,
+}
+
+impl Letters {
+    pub fn new(family: &str, size: f32, window: &Window) -> Letters {
+        let family = match family {
+            "" if cfg!(target_os = "macos") => "Menlo",
+            "" => "Cascadia Mono",
+            own => own,
+        };
+        let mut font = font(SharedString::from(family.to_string()));
+        font.features = FontFeatures::disable_ligatures();
+        // Signs such as check marks are plain text in a terminal, not colored pictures.
+        let symbols = if cfg!(target_os = "macos") { "Apple Symbols" } else { "Segoe UI Symbol" };
+        font.fallbacks = Some(FontFallbacks::from_fonts(vec!["Consolas".into(), symbols.into()]));
+        let size = px(size);
+        let text = window.text_system();
+        let width = text.advance(text.resolve_font(&font), size, 'm').map_or(size * 0.6, |advance| advance.width);
+        Letters { font, size, cell: gpui::size(width, (size * 1.4).round()) }
+    }
+
+    fn shape(&self, text: &str, style: &CellStyle, color: Hsla, window: &Window) -> ShapedLine {
+        let mut font = self.font.clone();
+        if style.bold {
+            font.weight = FontWeight::BOLD;
+        }
+        if style.italic {
+            font.style = FontStyle::Italic;
+        }
+        let run = TextRun {
+            len: text.len(),
+            font,
+            color,
+            background_color: None,
+            underline: style.underline.then(|| UnderlineStyle { thickness: px(1.0), color: Some(color), wavy: false }),
+            strikethrough: style.strike.then(|| StrikethroughStyle { thickness: px(1.0), color: Some(color) }),
+        };
+        window.text_system().shape_line(text.to_string().into(), self.size, &[run], Some(self.cell.width))
+    }
+}
+
+/// What is painted of a pane in one frame, from the back to the front.
+#[derive(Default)]
+struct Frame {
+    fills: Vec<PaintQuad>,
+    lines: Vec<(Point<Pixels>, ShapedLine)>,
+    cursor: Option<PaintQuad>,
+    under_cursor: Option<(Point<Pixels>, ShapedLine)>,
+    line_height: Pixels,
+}
+
+impl Frame {
+    fn paint(self, window: &mut Window, cx: &mut App) {
+        let height = self.line_height;
+        let line = |(origin, line): (Point<Pixels>, ShapedLine), window: &mut Window, cx: &mut App| {
+            let _ = line.paint(origin, height, TextAlign::Left, None, window, cx);
+        };
+        self.fills.into_iter().for_each(|quad| window.paint_quad(quad));
+        self.lines.into_iter().for_each(|text| line(text, window, cx));
+        self.cursor.into_iter().for_each(|quad| window.paint_quad(quad));
+        self.under_cursor.into_iter().for_each(|text| line(text, window, cx));
+    }
+}
+
+impl Board {
+    /// The element that shows a pane's screen and takes the room it is given.
+    pub(crate) fn terminal(&self, pane: Id, cx: &mut Context<Self>) -> impl IntoElement {
+        let board = cx.entity();
+        canvas(
+            move |bounds, window, cx| board.update(cx, |board, cx| board.frame(pane, bounds, window, cx)),
+            |_, frame, window, cx| frame.paint(window, cx),
+        )
+        .size_full()
+    }
+
+    fn frame(&mut self, id: Id, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Frame {
+        let letters = self.letters(window);
+        let cell = letters.cell;
+        let columns = ((bounds.size.width / cell.width) as usize).max(2);
+        let rows = ((bounds.size.height / cell.height) as usize).max(1);
+        self.fit(id, columns, rows, cx);
+
+        self.panes.get_mut(&id).into_iter().for_each(|pane| pane.area = bounds);
+        let focused = self.front == Some(id) && window.is_window_active();
+        let mut frame = Frame { line_height: cell.height, ..Frame::default() };
+        let Some(pane) = self.panes.get(&id) else { return frame };
+        let at = |column: usize, row: usize| bounds.origin + point(cell.width * column as f32, cell.height * row as f32);
+        let drawn = pane.screen.rows();
+        for (row, runs) in drawn.iter().enumerate() {
+            for run in runs {
+                let origin = at(run.column, row);
+                if let Some(color) = run.style.background {
+                    let area = size(cell.width * run.cells as f32, cell.height);
+                    frame.fills.push(fill(Bounds::new(origin, area), hsla(color)));
+                }
+                if !run.text.trim().is_empty() || run.style.underline || run.style.strike {
+                    let line = letters.shape(&run.text, &run.style, hsla(run.style.foreground), window);
+                    frame.lines.push((origin, line));
+                }
+            }
+        }
+        for (row, columns) in pane.screen.selected() {
+            let area = size(cell.width * columns.len() as f32, cell.height);
+            frame.fills.push(fill(Bounds::new(at(columns.start, row), area), self.look.selection));
+        }
+        if let Some(cursor) = pane.screen.cursor() {
+            let color = hsla(self.look.terminal.cursor);
+            let origin = at(cursor.column, cursor.row);
+            let cells = |count: usize| Bounds::new(origin, size(cell.width * count as f32, cell.height));
+            frame.cursor = Some(match cursor.shape {
+                CursorShape::Beam => fill(Bounds::new(origin, size(px(2.0), cell.height)), color),
+                CursorShape::Underline => {
+                    fill(Bounds::new(origin + point(px(0.0), cell.height - px(2.0)), size(cell.width, px(2.0))), color)
+                }
+                _ if !focused => outline(cells(1), color, BorderStyle::Solid),
+                _ => {
+                    // The letter under a block shows through it.
+                    let run = drawn[cursor.row].iter().find(|run| {
+                        (run.column..run.column + run.cells).contains(&cursor.column)
+                    });
+                    let wide = run.is_some_and(|run| run.cells == 2 && run.text.chars().count() == 1);
+                    let letter = run.and_then(|run| match wide {
+                        true => Some(run.text.clone()),
+                        false => run.text.chars().nth(cursor.column - run.column).map(String::from),
+                    });
+                    if let (Some(letter), Some(run)) = (letter, run) {
+                        let line = letters.shape(&letter, &run.style, self.look.ground, window);
+                        frame.under_cursor = Some((origin, line));
+                    }
+                    fill(cells(if wide { 2 } else { 1 }), color)
+                }
+            });
+        }
+        frame
+    }
+
+    /// Gives a pane's terminal this many columns and rows. The first time, it also asks for the
+    /// pane's output, which only then has the width to be laid out in.
+    fn fit(&mut self, id: Id, columns: usize, rows: usize, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get_mut(&id) else { return };
+        let first = !std::mem::replace(&mut pane.attached, true);
+        if !first && pane.screen.size() == (columns, rows) {
+            return;
+        }
+        pane.screen.resize(columns, rows);
+        if first {
+            self.send(Request::Attach { pane: id });
+            self.tell_size(id, 0);
+            return;
+        }
+        pane.settling = Some(cx.spawn(async move |board, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            let _ = board.update(cx, |board, _| board.tell_size(id, 0));
+        }));
+    }
+
+    fn tell_size(&mut self, id: Id, fewer_rows: usize) {
+        let Some((columns, rows)) = self.panes.get(&id).map(|pane| pane.screen.size()) else { return };
+        let (cols, rows) = (columns as u16, rows.saturating_sub(fewer_rows).max(1) as u16);
+        self.send(Request::Resize { pane: id, cols, rows });
+    }
+
+    /// New output of a pane.
+    pub(crate) fn output(&mut self, id: Id, data: &[u8], cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get_mut(&id) else { return };
+        let answers = pane.screen.feed(data);
+        pane.unacknowledged += data.len();
+        if pane.unacknowledged >= ACK_BYTES {
+            let bytes = std::mem::take(&mut pane.unacknowledged);
+            self.send(Request::Ack { pane: id, bytes });
+        }
+        self.type_into(id, answers);
+        self.release_later(id, cx);
+    }
+
+    /// Everything there is of a pane's output. It comes again after the window fell behind.
+    pub(crate) fn replay(&mut self, id: Id, data: &[u8], cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get_mut(&id) else { return };
+        pane.screen.replay(data);
+        if pane.screen.full_screen() || data.len() > REPLAY_MAYBE_CUT {
+            self.tell_size(id, 1);
+            cx.spawn(async move |board, cx| {
+                cx.background_executor().timer(NUDGE).await;
+                let _ = board.update(cx, |board, _| board.tell_size(id, 0));
+            })
+            .detach();
+        }
+        self.release_later(id, cx);
+    }
+
+    /// A program can hold back what it prints until it is complete, but not for ever.
+    fn release_later(&mut self, id: Id, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get_mut(&id) else { return };
+        pane.holding = pane.screen.held_until().map(|until| {
+            cx.spawn(async move |board, cx| {
+                cx.background_executor().timer(until.saturating_duration_since(Instant::now())).await;
+                let _ = board.update(cx, |board, cx| {
+                    let answers = board.panes.get_mut(&id).map(|pane| pane.screen.release()).unwrap_or_default();
+                    board.type_into(id, answers);
+                    cx.notify();
+                });
+            })
+        });
+    }
+
+    pub(crate) fn type_into(&mut self, id: Id, data: Vec<u8>) {
+        if let (false, Some(link)) = (data.is_empty(), &self.link) {
+            link.write(id, data);
+        }
+    }
+
+    /// Passes a key on to the program in front. Returns whether it means anything there.
+    pub(crate) fn press(&mut self, stroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.front else { return false };
+        let Some(state) = self.model.panes.get(&id) else { return false };
+        let held = stroke.modifiers;
+        if state.exit_code.is_some() {
+            if stroke.key == "enter" {
+                self.send(Request::RestartPane { pane: id });
+            }
+            return true;
+        }
+        let agent = muxboard_core::status::is_agent(state);
+        let Some(pane) = self.panes.get_mut(&id) else { return false };
+        let mods = Mods { shift: held.shift, alt: held.alt, ctrl: held.control };
+        let data = if agent && stroke.key == "enter" && mods == (Mods { shift: true, ..Mods::default() }) {
+            Some(b"\x1b\r".to_vec()) // Alt+Enter, which agents take as a new line.
+        } else {
+            pane.screen.key(&stroke.key, stroke.key_char.as_deref(), mods)
+        };
+        let Some(data) = data.filter(|_| !held.platform) else { return false };
+        pane.screen.scroll_to_end();
+        self.type_into(id, data);
+        cx.notify();
+        true
+    }
+
+    /// Pastes the clipboard. A program that would run every line of it at once is asked about first.
+    pub(crate) fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        let Some(id) = self.front else { return };
+        let Some(pane) = self.panes.get(&id) else { return };
+        let data = pane.screen.paste(&text);
+        if !pane.screen.runs_when_pasted(&text) {
+            return self.type_into(id, data);
+        }
+        let count = text.trim_end().lines().count();
+        let title = if count == 1 { "Paste and run this line?".into() } else { format!("Paste and run {count} lines?") };
+        let shown: Vec<String> = text.lines().take(8).map(|line| line.chars().take(120).collect()).collect();
+        let detail = format!("This terminal runs a line as soon as it is pasted.\n\n{}", shown.join("\n"));
+        let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail), &["Paste", "Cancel"], cx);
+        cx.spawn(async move |board, cx| {
+            if answer.await == Ok(0) {
+                let _ = board.update(cx, |board, _| board.type_into(id, data));
+            }
+        })
+        .detach();
+    }
+
+    /// Where in a pane's text the pointer is, in columns and rows.
+    fn text_at(&mut self, id: Id, position: Point<Pixels>, window: &Window) -> Option<(f32, usize)> {
+        let cell = self.letters(window).cell;
+        let from = position - self.panes.get(&id)?.area.origin;
+        Some((from.x / cell.width, (from.y / cell.height).max(0.0) as usize))
+    }
+
+    pub(crate) fn start_selecting(&mut self, id: Id, event: &MouseDownEvent, window: &Window) {
+        let Some((column, row)) = self.text_at(id, event.position, window) else { return };
+        let pick = match event.click_count {
+            1 => Pick::Letters,
+            2 => Pick::Word,
+            _ => Pick::Line,
+        };
+        self.panes.get_mut(&id).into_iter().for_each(|pane| pane.screen.select(pick, column, row));
+    }
+
+    pub(crate) fn go_on_selecting(&mut self, id: Id, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) || cx.has_active_drag() || self.front != Some(id) {
+            return;
+        }
+        let Some((column, row)) = self.text_at(id, event.position, window) else { return };
+        self.panes.get_mut(&id).into_iter().for_each(|pane| pane.screen.select_to(column, row));
+        cx.notify();
+    }
+
+    /// Copies what is selected in a pane and ends the selection. Returns whether there was any.
+    pub(crate) fn copy(&mut self, id: Id, cx: &mut Context<Self>) -> bool {
+        let Some(pane) = self.panes.get_mut(&id) else { return false };
+        let Some(text) = pane.screen.selected_text() else { return false };
+        pane.screen.unselect();
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn scroll(&mut self, id: Id, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        let height = self.letters(window).cell.height;
+        let Some(pane) = self.panes.get_mut(&id) else { return };
+        pane.scrolled += match event.delta {
+            ScrollDelta::Lines(lines) => lines.y * NOTCH_LINES,
+            ScrollDelta::Pixels(pixels) => pixels.y / height,
+        };
+        let lines = pane.scrolled.trunc();
+        pane.scrolled -= lines;
+        if pane.screen.full_screen() {
+            // There is nothing to scroll back to, so the program is asked to scroll itself.
+            let key = if lines > 0.0 { "up" } else { "down" };
+            let press = pane.screen.key(key, None, Mods::default()).unwrap_or_default();
+            self.type_into(id, press.repeat(lines.abs() as usize));
+        } else {
+            pane.screen.scroll(lines as i32);
+        }
+        cx.notify();
+    }
+
+    /// The letters terminals are drawn with, measured once.
+    fn letters(&mut self, window: &Window) -> Letters {
+        let config = &self.config;
+        self.letters.get_or_insert_with(|| Letters::new(&config.font_family, config.font_size, window)).clone()
+    }
+
+    /// The time that waits are counted up to.
+    pub(crate) fn time(&self) -> u64 {
+        self.clock.unwrap_or_else(now)
+    }
+}

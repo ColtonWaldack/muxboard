@@ -398,9 +398,9 @@ impl Daemon {
                 self.changed();
                 Ok(Some(self.where_is(pane)))
             }
-            Request::NewTab { workspace, name, command, folder } => {
+            Request::NewTab { workspace, name, command, folder, outside } => {
                 let pane = self.model.new_tab(workspace, name, command).ok_or("no such workspace")?;
-                if let (Some(_), Some((_, tab))) = (folder, self.model.locate(pane)) {
+                if let (true, Some((_, tab))) = (folder.is_some() || outside, self.model.locate(pane)) {
                     self.model.move_tab(tab, folder, usize::MAX);
                 }
                 self.changed();
@@ -426,6 +426,10 @@ impl Daemon {
             Request::CollapseFolder { folder, collapsed } => {
                 let done = self.model.collapse_folder(folder, collapsed);
                 self.done(done, "no such folder")
+            }
+            Request::ColorFolder { folder, color } => {
+                let colored = self.model.color_folder(folder, color);
+                self.done(colored, "no such folder")
             }
             Request::DeleteFolder { folder } => {
                 let deleted = self.model.delete_folder(folder);

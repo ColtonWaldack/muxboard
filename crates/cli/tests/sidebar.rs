@@ -6,7 +6,7 @@ mod common;
 use {common::{attached_shell, model_where, type_into}, muxboard_core::attention::AgentEvent};
 use common::{ok, open_shell, TestDaemon};
 use muxboard_core::ipc::Client;
-use muxboard_core::model::{Id, Model};
+use muxboard_core::model::{FolderColor, Id, Model};
 use muxboard_core::protocol::Request;
 use serde_json::json;
 use std::time::Duration;
@@ -29,18 +29,28 @@ fn folders_hold_tabs_and_come_back_after_a_restart() {
     let reviews = id(ok(&mut client, Request::NewFolder { name: "Reviews".into() }), "folder");
     let later = id(ok(&mut client, Request::NewFolder { name: "Later".into() }), "folder");
 
-    let in_folder = Request::NewTab { workspace, name: Some("notes".into()), command: common::plain_shell(), folder: Some(reviews) };
+    let in_folder = Request::NewTab { workspace, name: Some("notes".into()), command: common::plain_shell(), folder: Some(reviews), outside: false };
     let second = id(ok(&mut client, in_folder), "tab");
     ok(&mut client, Request::MoveTab { tab: first, folder: Some(reviews), index: 0 });
     ok(&mut client, Request::RenameFolder { folder: reviews, name: "Code review".into() });
     ok(&mut client, Request::CollapseFolder { folder: later, collapsed: true });
+    ok(&mut client, Request::ColorFolder { folder: later, color: FolderColor::None });
+    ok(&mut client, Request::ColorFolder { folder: reviews, color: FolderColor::Pink });
     ok(&mut client, Request::MoveFolder { folder: later, index: 9 });
     ok(&mut client, Request::RenameTab { tab: first, name: "PR 12".into() });
+    let beside = |outside| Request::NewTab { workspace, name: None, command: common::plain_shell(), folder: None, outside };
+    let third = id(ok(&mut client, beside(false)), "tab");
+    assert_eq!(model(&mut client).folders[0].tabs, [first, second, third], "it goes where the last one is");
+    let outside = id(ok(&mut client, beside(true)), "tab");
+    assert_eq!(model(&mut client).loose, [outside]);
+    ok(&mut client, Request::CloseTab { tab: third });
+    ok(&mut client, Request::CloseTab { tab: outside });
     for wrong in [
         Request::RenameFolder { folder: 999, name: "x".into() },
         Request::RenameFolder { folder: reviews, name: " ".into() },
         Request::MoveTab { tab: 999, folder: None, index: 0 },
         Request::DeleteFolder { folder: 999 },
+        Request::ColorFolder { folder: 999, color: FolderColor::Pink },
         Request::CloseFolder { folder: 999 },
     ] {
         assert!(client.request(wrong.clone()).unwrap().is_err(), "{wrong:?}");
@@ -54,6 +64,7 @@ fn folders_hold_tabs_and_come_back_after_a_restart() {
     let m = model(&mut client);
     let names: Vec<(&str, bool)> = m.folders.iter().map(|f| (f.name.as_str(), f.collapsed)).collect();
     assert_eq!(names, [("Code review", false), ("Later", true)]);
+    assert_eq!([m.folders[0].color, m.folders[1].color], [FolderColor::Pink, FolderColor::None]);
     assert_eq!(m.folders[0].tabs, [first, second]);
     assert_eq!((m.title(first), m.title(second)), ("PR 12".into(), "notes".into()));
 

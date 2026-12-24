@@ -1,7 +1,7 @@
 //! Finds the daemon, starting it if it is not running.
 
-use muxboard_core::ipc::{self, Stream};
-use muxboard_core::paths;
+use crate::ipc::{self, Stream};
+use crate::paths;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

@@ -49,7 +49,7 @@ pub fn split(pane: Option<Id>, dir: Dir) -> Done {
 
 pub fn new_tab(workspace: Option<Id>, name: Option<String>) -> Done {
     let workspace = target(workspace, "workspace")?;
-    print_new_pane(ask(Request::NewTab { workspace, name, command: vec![], folder: None })?)
+    print_new_pane(ask(Request::NewTab { workspace, name, command: vec![], folder: None, outside: false })?)
 }
 
 /// Names the tab that a pane is in. Without a name it goes by its agent's session again.

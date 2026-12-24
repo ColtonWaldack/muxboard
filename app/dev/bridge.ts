@@ -6,7 +6,7 @@ import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import type { Plugin, WebSocketClient } from "vite";
 
-const PROTOCOL_VERSION = 8;
+const PROTOCOL_VERSION = 9;
 const CONTROL = 1;
 const OUTPUT = 2;
 const INPUT = 3;

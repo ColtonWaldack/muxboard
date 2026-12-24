@@ -4,13 +4,13 @@
 //! Control payloads are JSON. Output, input and replay payloads are a u32 pane id then raw bytes.
 
 use crate::attention::AgentEvent;
-use crate::model::{Dir, Id, Model, NeedKind};
+use crate::model::{Dir, FolderColor, Id, Model, NeedKind};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::io::{self, Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 
 const KIND_CONTROL: u8 = 1;
@@ -111,7 +111,8 @@ pub enum Request {
         #[serde(default)]
         command: Vec<String>,
     },
-    /// Opens a tab where the workspace is. It is shown in `folder`, or after the active tab.
+    /// Opens a tab where the workspace is. It is shown in `folder`, or outside every folder, or
+    /// else after the active tab.
     NewTab {
         workspace: Id,
         #[serde(default)]
@@ -120,6 +121,8 @@ pub enum Request {
         command: Vec<String>,
         #[serde(default)]
         folder: Option<Id>,
+        #[serde(default)]
+        outside: bool,
     },
     CloseTab { tab: Id },
     /// Names a tab. With an empty name it goes by its agent's session again.
@@ -135,6 +138,7 @@ pub enum Request {
     RenameFolder { folder: Id, name: String },
     MoveFolder { folder: Id, index: usize },
     CollapseFolder { folder: Id, collapsed: bool },
+    ColorFolder { folder: Id, color: FolderColor },
     /// Removes a folder and keeps its tabs.
     DeleteFolder { folder: Id },
     /// Closes every tab in a folder.
