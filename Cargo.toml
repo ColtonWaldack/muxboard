@@ -1,15 +1,15 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli", "crates/term", "crates/window"]
-# Plain `cargo build` and `cargo test` skip the app, which pulls in the whole Tauri tree.
+members = ["crates/bundle", "crates/cli", "crates/core", "crates/term", "crates/window"]
+# Plain `cargo build` and `cargo test` skip the window, which takes minutes to build the first time.
 default-members = ["crates/core", "crates/cli", "crates/term"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 publish = false
 
-# For app/scripts/perf.mjs, which a release build refuses: see `access` in the daemon.
+# For measuring speed. A release build does not let a stand-in for the window in: see `access` in the daemon.
 [profile.perf]
 inherits = "release"
 debug-assertions = true

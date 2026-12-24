@@ -167,6 +167,60 @@ impl Screen {
         self.term.resize(TermSize::new(columns, rows));
     }
 
+    /// Changes the size as the console of Windows does. What is on screen stays at its top, and
+    /// goes off there only if it does not fit. Without this, what the console prints next would end
+    /// up in the wrong rows.
+    pub fn resize_as_console(&mut self, columns: usize, rows: usize) {
+        if self.full_screen() {
+            return self.resize(columns, rows);
+        }
+        // How many lines are on screen, and how much of the first one has scrolled off already.
+        let last = self.last_row();
+        let lines = (0..=last).filter(|row| *row == last || !self.goes_on(*row)).count();
+        let first = self.start_of(0);
+        let off = first.unsigned_abs() as usize * self.term.columns();
+
+        self.resize(columns, rows);
+        let last = self.last_row();
+        let mut top = self.start_of(last);
+        for _ in 1..lines {
+            top = self.start_of((top - 1).max(self.term.topmost_line().0));
+        }
+        let top = (top + (off / columns) as i32).min(last);
+        let rows = rows as i32;
+        let down = if last - top < rows { -top } else { rows - 1 - last };
+        if down > 0 {
+            // More rows come from the scrollback, and those that go again are the empty ones.
+            self.resize(columns, (rows + down) as usize);
+            self.resize(columns, rows as usize);
+        } else if down < 0 {
+            let grid = self.term.grid_mut();
+            grid.scroll_up(&(Line(0)..Line(rows)), -down as usize);
+            grid.cursor.point.line += down;
+        }
+    }
+
+    /// The last row with something in it, or that of the cursor.
+    fn last_row(&self) -> i32 {
+        let grid = self.term.grid();
+        let filled = |row: &i32| (0..self.term.columns()).any(|column| !matches!(grid[Line(*row)][Column(column)].c, ' ' | '\t'));
+        let below = (grid.cursor.point.line.0 + 1..self.term.screen_lines() as i32).rev().find(filled);
+        below.unwrap_or(grid.cursor.point.line.0)
+    }
+
+    /// Whether the line in a row goes on in the next.
+    fn goes_on(&self, row: i32) -> bool {
+        self.term.grid()[Line(row)][self.term.last_column()].flags.contains(Flags::WRAPLINE)
+    }
+
+    /// The row in which the line starts that a row belongs to.
+    fn start_of(&self, mut row: i32) -> i32 {
+        while row > self.term.topmost_line().0 && self.goes_on(row - 1) {
+            row -= 1;
+        }
+        row
+    }
+
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
     }

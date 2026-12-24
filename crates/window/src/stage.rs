@@ -225,8 +225,10 @@ impl Board {
             .when(asks, |line| line.bg(look.amber.opacity(0.12)))
             .child(div().flex_none().max_w(relative(0.6)).truncate().text_color(if front || asks { look.text } else { look.faint_text }).child(name.unwrap_or_default()))
             .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(look.faint_text).child(at.unwrap_or_default()))
-            .children(note.map(|note| div().flex_none().text_color(look.amber).group_hover(group.clone(), |style| style.invisible()).child(note)))
-            .child(self.pane_buttons(id, cx).invisible().group_hover(group, |style| style.visible()))
+            .children(note.map(|note| div().flex_none().pr(px(6.0)).text_color(look.amber).child(note)))
+            // Over what is said there, and only while the mouse is in the pane.
+            .child(self.pane_buttons(id, cx).absolute().right(px(6.0)).rounded(px(7.0)).bg(look.ground).invisible().group_hover(group, |style| style.visible()))
+            .relative()
     }
 
     /// The line between two panes, which can be dragged.

@@ -212,7 +212,11 @@ impl Board {
         if !first && pane.screen.size() == (columns, rows) {
             return;
         }
-        pane.screen.resize(columns, rows);
+        if cfg!(windows) {
+            pane.screen.resize_as_console(columns, rows);
+        } else {
+            pane.screen.resize(columns, rows);
+        }
         if first {
             self.send(Request::Attach { pane: id });
             self.tell_size(id, 0);

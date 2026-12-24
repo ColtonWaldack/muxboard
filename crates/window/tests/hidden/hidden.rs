@@ -62,7 +62,6 @@ fn stroke(chord: &str) -> Keystroke {
 
 impl Hidden {
     pub async fn open(home: &str, shots: &Path, cx: &mut AsyncApp) -> Result<Hidden> {
-        drawn::watch();
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1100.0), px(680.0)));
         let home = home.to_string();
         let build = |window: &mut Window, cx: &mut App| {
@@ -82,6 +81,10 @@ impl Hidden {
 
     pub fn with<R>(&mut self, act: impl FnOnce(&mut Board, &mut Window, &mut Context<Board>) -> R) -> Result<R> {
         self.window.update(&mut self.cx, act)
+    }
+
+    pub fn resize(&mut self, width: f32, height: f32) -> Result<()> {
+        self.with(|_, window, _| window.resize(size(px(width), px(height))))
     }
 
     pub fn draw(&mut self) -> Result<()> {

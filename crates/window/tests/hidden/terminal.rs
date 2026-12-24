@@ -17,6 +17,34 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
     on.until("the folder", |board, _| board.front.is_some()).await?;
     let pane = on.prompt().await?;
 
+    check!("a prompt that wraps stays whole while the window changes its size", {
+        // First with it at the top of an empty screen, and then with a full one.
+        for full in [false, true] {
+            if full {
+                on.enter(if WINDOWS { "1..40 | % { \"filled $_\" }" } else { "seq -f 'filled %g' 40" })?;
+                on.shows(pane, "filled 40").await?;
+                on.prompt().await?;
+            }
+            for (width, height, wait) in
+                [(760.0, 680.0, 500), (700.0, 680.0, 500), (900.0, 500.0, 500), (1100.0, 680.0, 60), (700.0, 440.0, 60), (720.0, 680.0, 60), (1100.0, 680.0, 700)]
+            {
+                on.resize(width, height)?;
+                on.draw()?;
+                sleep(wait, &on.cx).await;
+            }
+            on.draw()?;
+            let rows = on.with(|board, _, _| board.panes[&pane].screen.text())?;
+            let rows: Vec<&String> = rows.iter().filter(|row| !row.is_empty()).collect();
+            let whole = rows.last().is_some_and(|row| row.matches("work place").count() == 1 && (!WINDOWS || row.starts_with("PS ") && row.matches("PS ").count() == 1));
+            ensure!(whole, "the prompt is not whole: {rows:#?}");
+            if full {
+                let filled: Vec<u32> = rows.iter().filter_map(|row| row.strip_prefix("filled ")?.parse().ok()).collect();
+                ensure!(filled.last() == Some(&40) && filled.windows(2).all(|two| two[1] == two[0] + 1), "rows were lost: {rows:#?}");
+            }
+        }
+        on.runs("after", "-resizing").await
+    });
+
     check!("a double click and Ctrl+Shift+C copy a word", {
         on.enter("echo 'apple banana'")?;
         on.until("it twice", |board, _| all_text(board, pane).matches("apple banana").count() == 2).await?;
