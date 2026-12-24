@@ -64,7 +64,7 @@ pub struct SettingsPage {
     next_start: usize,
     pub agents: Vec<AgentLink>,
     /// The agent whose switch was just used.
-    connecting: Option<String>,
+    pub connecting: Option<String>,
     pub problem: String,
     /// The action that is waiting for its new key.
     pub listening: Option<Action>,

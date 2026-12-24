@@ -1,28 +1,28 @@
 # Design
 
-muxboard runs many terminals side by side and is built around one question: which agent needs me? This page explains how it works and why. The [README](../README.md) says how to use it, and [SECURITY.md](../SECURITY.md) what it defends against.
+muxboard runs many terminals side by side and answers one question: which agent needs me? This page explains how it works and why. The [README](../README.md) says how to use it, and [SECURITY.md](../SECURITY.md) what it defends against.
 
 It takes its idea from cmux, but none of its code. cmux is GPL-3.0; no cmux source, assets or names are used.
 
 ## Parts
 
 ```
-+-----------------+   Tauri IPC   +----------------+  local socket  +------------------------+
-| Front end       | <-----------> | Window         | <------------> | Daemon                 |
-| TypeScript      |               | Rust, Tauri 2  |                | Rust                   |
-| xterm.js        |               | a thin bridge  |                | terminals, state, git  |
-+-----------------+               +----------------+                +------------------------+
-                                     muxboard command  -------------------------^
-                                     (the same program as the daemon)
++---------------------+   local socket   +------------------------+
+| Window              | <--------------> | Daemon                 |
+| muxboard-app        |                  | muxboard daemon        |
+| draws, reads keys   |                  | terminals, state, git  |
++---------------------+                  +------------------------+
+                       muxboard command  -----------^
+                       (the same program as the daemon)
 ```
 
 | Folder | Holds |
 |---|---|
-| `crates/core` | The library: model, split tree, output scanner, protocol, git, settings |
+| `crates/core` | What the others share: model, split tree, output scanner, protocol, git, settings, keys |
 | `crates/cli` | The program `muxboard`: the daemon and the command line |
-| `app/src-tauri` | The window |
-| `app/src` | The front end: plain TypeScript, no UI framework |
-| `app/scripts` | Building, checking and recording |
+| `crates/term` | What is on a terminal's screen, kept with Alacritty's terminal. It draws nothing |
+| `crates/window` | The program `muxboard-app`: the window, drawn on the graphics card with [GPUI](https://gpui.rs) |
+| `crates/bundle` | Makes the installers |
 
 The **daemon** owns every terminal, the model below and the saved layout. It has no window, and it is the only process that has to stay alive. So terminals keep running when the window closes or crashes. They also survive an update, unless it changes the protocol version.
 
@@ -39,13 +39,13 @@ The **daemon** owns every terminal, the model below and the saved layout. It has
 ```
 Repo       { id, root, name }
 Workspace  { id, repo, folder, is_worktree, tabs[], active_tab }    a folder on disk that has tabs open
-Folder     { id, name, root?, own, collapsed, tabs[] }              a folder in the sidebar
+Folder     { id, name, root?, own, collapsed, color, tabs[] }           a folder in the sidebar
 Tab        { id, name?, placed, layout, focused_pane, statuses }
 Layout     = Split { dir, ratio, a, b } | Leaf { pane }
 Pane       { id, command, cwd, branch, title?, prompt?, running?, state, exit_code? }
 ```
 
-- The sidebar is the only list of tabs. Tabs outside any folder come first, then the folders. Nothing reorders it but the user.
+- The sidebar is the only list of tabs. The folders come first, then the tabs outside any folder. Nothing reorders it but the user. On screen a tab is called a terminal.
 - A tab in a git repo goes into a folder named after the repo, made when it is first needed and gone with its last tab. Once the user has put a tab somewhere, it stays there.
 - **A tab's name** is the first of these that exists: the name the user gave it, the title its agent gives the session, the first prompt of the session, the branch, the folder's name. A terminal title counts only while an agent runs in the pane.
 - A row shows its most urgent pane: needs, then working, then idle. A collapsed folder does the same for its tabs.
@@ -91,16 +91,18 @@ muxboard adds a small script when it starts zsh, bash or PowerShell, after the u
 | `state.json` | The layout: folders, tabs and their names, splits, commands and folders of panes. Written after each change to a temporary file that then replaces it |
 | `config.json` | The settings. The settings window changes only what was changed in it, and it can be edited by hand. With a mistake in it, the last good settings stay |
 | `trusted.json` | The project files that were approved, by their exact text |
+| `window.json` | What the window remembers by itself: the tab on screen, larger or smaller text, what the last worktree was started with |
 
 Each pane keeps its last 2 MB of output in memory, and the window is sent that when it opens. Output is never written to disk.
 
 ## Interface
 
-- **Amber means "needs you" and nothing else.** Buttons, focus and selection are neutral.
+- **Amber means "needs you" and nothing else.** Folders have colors of their own, amber is not among them, and they can be switched off.
 - System fonts. Monospace is for terminal text and paths.
-- Corners: 6 px for controls and rows, 10 px for dialogs, 4 px for anything inside a 6 px control.
-- Icons are Phosphor, regular weight.
-- Dark and light follow the system. Panes that are not in use dim, unless they need you.
+- Corners grow with what they belong to, from 7 px for controls to 16 px for the sidebar.
+- Icons are Phosphor, regular weight, and a few drawn to match.
+- Dark, light, or whichever the system has. Dark is the default.
+- Everything that can be clicked has a name for screen readers. The checks find it by that name too.
 
 ## When something goes wrong
 
@@ -116,8 +118,8 @@ Each pane keeps its last 2 MB of output in memory, and the window is sent that w
 
 ## Speed
 
-- The daemon only reacts to events.
-- Only visible panes draw with WebGL, because a browser allows about 16 at once.
+- The daemon and the window only react to events. Nothing is drawn while nothing changes.
+- A line of text is laid out again only when it has changed.
 - Scrollback has a limit, in the window and in the daemon.
 
 [Measurements](performance.md) say what that comes to.

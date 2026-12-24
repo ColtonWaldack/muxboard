@@ -18,7 +18,6 @@ Please report it privately, through **Security → Report a vulnerability** on G
 - A path on another computer is never looked at because output or a repo named it, in any of the spellings Windows has. Windows would otherwise sign in there.
 - Output cannot type into your shell, and nothing it prints reaches the clipboard. Old output that is shown again is not answered again.
 - Links open only with Ctrl (⌘) and a click, and show where they lead. Web addresses go to your browser. Files go to an editor and are never run. Folders are shown in the file manager.
-- Text goes into the window as text, never as markup. The window may load and run only its own files.
 - What a pane keeps in memory has a limit.
 
 **Repos**
@@ -39,7 +38,7 @@ Please report it privately, through **Security → Report a vulnerability** on G
 - The background process can be reached only by your account. On Windows the window also checks whose process it is talking to. On a Mac the data folder is closed to others.
 
 **Building and releasing**
-- Dependencies are checked against the RustSec and npm advisories before a release is made. The build steps it uses from others are pinned to exact versions.
+- Dependencies are checked against the RustSec advisories before a release is made. The build steps it uses from others are pinned to exact versions.
 - Each release comes with the code of every package in it. The installers are built from exactly that download, with package downloads cut off, so nothing else can get in.
 - Each release is installed on a clean Windows and a clean Mac and watched for connections to other computers. There must be none.
 
@@ -66,9 +65,8 @@ This is checked, not just promised: a release cannot be built with a networking 
 - **It is not a sandbox.** An agent can do what you can do. muxboard shows you its questions and does not answer them.
 - **Output can still lie.** It can look like a prompt, or like an agent's question.
 - **Links inside a folder are followed.** On Windows, making one takes special rights.
-- **WebView2 belongs to Windows.** Windows keeps it up to date, and if it crashes, may tell Microsoft, as your privacy settings say.
 - **The installers are not signed yet.** Compare the download with `SHA256SUMS.txt`.
 
 ## Reviews
 
-In December 2026 the code was read for ways to attack it, by an AI reviewer that had not written it. It found three serious problems and several smaller ones. All of them were fixed before the first release, or are listed above. No outside firm has audited muxboard.
+In December 2026 the code was read for ways to attack it, by an AI reviewer that had not written it. It found three serious problems and several smaller ones. All of them were fixed before the first release, or are listed above. The window was written anew after that, in version 0.5, and has not been reviewed this way. No outside firm has audited muxboard.

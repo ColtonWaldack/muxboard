@@ -152,7 +152,7 @@ pub struct Model {
     pub panes: BTreeMap<Id, Pane>,
     #[serde(default)]
     pub folders: Vec<Folder>,
-    /// Tabs outside any folder. The sidebar shows them first.
+    /// Tabs outside any folder. The sidebar shows them last.
     #[serde(default)]
     pub loose: Vec<Id>,
     pub next_id: Id,

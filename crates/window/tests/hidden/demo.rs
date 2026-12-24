@@ -2,6 +2,7 @@
 //! the checks:
 //!
 //!     cargo test -p muxboard-window --test hidden -- demo
+//!     cargo test -p muxboard-window --test hidden -- demo folders      one of them
 //!
 //! Frame by frame, with a clock of its own, so they do not depend on how fast this computer is.
 //! Needs ffmpeg on the `PATH`. They go to `docs/media`.
@@ -34,20 +35,6 @@ struct Stage {
     keys: Option<SharedString>,
 }
 
-const POINTER: &str = "pointer";
-
-struct Assets;
-
-impl AssetSource for Assets {
-    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        muxboard_window::ui::Icons.load(path)
-    }
-
-    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        muxboard_window::ui::Icons.list(path)
-    }
-}
-
 impl Render for Stage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let pointer = self.pointer.map(|at| {
@@ -77,7 +64,7 @@ impl Render for Stage {
             let cap = div().px(px(18.0)).py(px(9.0)).rounded(px(10.0)).bg(rgb(0xf2f2f0)).text_color(rgb(0x161719)).text_size(px(19.0)).font_weight(FontWeight::SEMIBOLD).shadow_lg();
             div().absolute().bottom(px(34.0)).left_0().w_full().flex().justify_center().child(cap.font_family(".SystemUIFont").child(keys))
         });
-        div().size_full().relative().child(self.board.clone()).child(deferred(div().absolute().top_0().left_0().w(px(SIZE.0)).h(px(SIZE.1)).children(keys).children(pointer).id(POINTER)).priority(9))
+        div().w(px(SIZE.0)).h(px(SIZE.1)).relative().child(self.board.clone()).child(deferred(div().absolute().top_0().left_0().w(px(SIZE.0)).h(px(SIZE.1)).children(keys).children(pointer).id("over")).priority(9))
     }
 }
 
@@ -110,7 +97,8 @@ impl Recorder {
         };
         let window = cx.update(|cx| cx.open_window(muxboard_window::options(bounds, false), build)).await?;
         window.update(cx, |_, window, _| {
-            window.resize(size(px(SIZE.0), px(SIZE.1)));
+            // The board is as large as `SIZE`. The larger scale takes a larger window.
+            window.resize(size(px(SIZE.0 * SCALE), px(SIZE.1 * SCALE)));
             window.set_scale_factor(SCALE);
         })?;
         let at = point(px(SIZE.0 * 0.55), px(SIZE.1 * 0.6));
@@ -195,14 +183,17 @@ impl Recorder {
 
     fn press(&mut self, stroke: Keystroke) -> Result<()> {
         self.draw()?;
-        self.cx.update_window(self.window.into(), |_, window, cx| {
-            window.dispatch_keystroke(stroke.clone(), cx);
-            window.dispatch_event(KeyUpEvent { keystroke: stroke }.to_platform_input(), cx);
-        })
+        let taken = self.cx.update_window(self.window.into(), |_, window, cx| {
+            let taken = window.dispatch_keystroke(stroke.clone(), cx);
+            window.dispatch_event(KeyUpEvent { keystroke: stroke.clone() }.to_platform_input(), cx);
+            taken
+        })?;
+        ensure!(taken, "nothing took {stroke:?}");
+        Ok(())
     }
 
     /// Presses a key and shows which.
-    fn key(&mut self, chord: &str, label: &str) -> Result<()> {
+    fn key(&mut self, chord: &'static str, label: &str) -> Result<()> {
         self.stage(|stage| stage.keys = Some(label.to_string().into()))?;
         self.hold(450)?;
         self.press(Keystroke::parse(chord)?)
@@ -286,7 +277,7 @@ impl Recorder {
         let list = format!("ffconcat version 1.0\n{}", list.collect::<String>());
         std::fs::write(self.folder.join("list.txt"), list)?;
         let made = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/media").join(format!("{name}.gif"));
-        let filter = "scale=1300:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=200[p];[b][p]paletteuse=dither=none:diff_mode=rectangle";
+        let filter = "scale=1300:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle";
         let done = Command::new("ffmpeg")
             .args(["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i"])
             .arg(self.folder.join("list.txt"))
@@ -411,7 +402,7 @@ fn attention(on: &mut Recorder) -> Result<()> {
     on.state(checkout, needs(NeedKind::Done, "The new address form is ready to look at", since))?;
     on.lines(tests, &format!("parses_quoted_fields ... {}\ndrops_exact_repeat ... {}\n", green("ok"), green("ok")), 200)?;
     on.hold(1300)?;
-    on.key("ctrl+shift+j", "Ctrl + Shift + J")?;
+    on.key("ctrl-shift-j", "Ctrl + Shift + J")?;
     on.draw()?;
     on.print(migration, &format!(
         "{DOT} The migration is written. The import tests\n  need it in the dev database.\n\n{}\n\n  sqlx migrate run --database-url $DEV_DB\n\nDo you want to proceed?\n{}\n  2. No, and tell Claude what to do differently",
@@ -422,7 +413,7 @@ fn attention(on: &mut Recorder) -> Result<()> {
     on.state(migration, WORKING)?;
     on.lines(migration, &format!("\x1b[2K\r\x1b[1A\x1b[2K\x1b[1A\x1b[2K\r{DOT} {}(sqlx migrate run)\n{}\n", bold("Bash"), dim("  └ Applied 7/import batches (38 ms)")), 450)?;
     on.hold(500)?;
-    on.key("ctrl+shift+j", "Ctrl + Shift + J")?;
+    on.key("ctrl-shift-j", "Ctrl + Shift + J")?;
     on.draw()?;
     on.print(checkout, &format!(
         "{} Rebuild the address form on the checkout page\n\n{DOT} {}(src/checkout/AddressForm.tsx)\n{}\n\n{DOT} {}(npm test -- checkout)\n{}\n\n{DOT} The new address form is ready to look at. It fills in the city from the\n  postcode, and every field now has a label that screen readers announce.\n\n{} ",
@@ -466,9 +457,8 @@ fn folders(on: &mut Recorder) -> Result<()> {
 fn worktree(on: &mut Recorder) -> Result<()> {
     let sample = on.begin()?;
     on.filled(&sample)?;
-    on.change(|model| model.repos.iter_mut().for_each(|repo| repo.git = true))?;
     on.hold(500)?;
-    on.key("ctrl+shift+n", "Ctrl + Shift + N")?;
+    on.key("ctrl-shift-n", "Ctrl + Shift + N")?;
     let list = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
     let known = Known {
         all: Branches { local: list(&["main", "feat/csv-import", "fix/rounding"]), remote: list(&["origin/main", "origin/feat/receipt-ocr", "origin/feat/refunds"]) },
@@ -527,7 +517,7 @@ fn settings(on: &mut Recorder) -> Result<()> {
     let sample = on.begin()?;
     on.filled(&sample)?;
     on.hold(400)?;
-    on.key("ctrl+,", "Ctrl + ,")?;
+    on.key("ctrl-,", "Ctrl + ,")?;
     let agents = |claude, codex| {
         let link = |agent: &str, on| AgentLink { agent: agent.into(), connected: Some(on), note: None };
         vec![link("claude", claude), link("codex", codex)]
@@ -542,7 +532,7 @@ fn settings(on: &mut Recorder) -> Result<()> {
     let set = |on: &mut Recorder, links: Vec<AgentLink>| {
         on.with(|board, _, cx| {
             if let Some(Dialog::Settings(page)) = &mut board.dialog {
-                page.agents = links;
+                (page.agents, page.connecting) = (links, None);
             }
             cx.notify();
         })
@@ -569,7 +559,7 @@ fn settings(on: &mut Recorder) -> Result<()> {
     on.hold(500)?;
     on.click("New folder: None", 1)?;
     on.hold(500)?;
-    on.key("ctrl+alt+n", "Ctrl + Alt + N")?;
+    on.key("ctrl-alt-n", "Ctrl + Alt + N")?;
     change(on, &|config| {
         config.keymap.insert("new_folder".into(), Some("ctrl+alt+n".into()));
     })?;
@@ -578,13 +568,10 @@ fn settings(on: &mut Recorder) -> Result<()> {
 }
 
 pub async fn run(shots: &Path, cx: &mut AsyncApp) -> Result<()> {
-    let _ = Assets;
-    for (name, scene) in [
-        ("attention", attention as fn(&mut Recorder) -> Result<()>),
-        ("folders", folders),
-        ("worktree", worktree),
-        ("settings", settings),
-    ] {
+    let scenes = [("attention", attention as fn(&mut Recorder) -> Result<()>), ("folders", folders), ("worktree", worktree), ("settings", settings)];
+    let named: Vec<String> = std::env::args().collect();
+    let all = !scenes.iter().any(|(name, _)| named.iter().any(|other| other == name));
+    for (name, scene) in scenes.into_iter().filter(|(name, _)| all || named.iter().any(|other| other == name)) {
         let mut recorder = Recorder::open(name, shots, cx).await?;
         scene(&mut recorder).with_context(|| name.to_string())?;
         recorder.finish(name)?;

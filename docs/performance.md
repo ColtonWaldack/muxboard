@@ -1,29 +1,30 @@
 # Performance
 
-Measured in December 2026 with `app/scripts/perf.mjs` and an optimized build of the daemon, on Windows 11 and a fast desktop processor with 8 cores. The page ran in headless Edge and reached the daemon through the dev server, which adds a few milliseconds to every key. The real window has not been measured.
+Measured in December 2026 on Windows 11 and a fast desktop processor with 8 cores, with [`speed.rs`](../crates/window/tests/hidden/speed.rs) and optimized builds. The window was the real one with 12 terminals in it, but it was not shown on a screen. So what the graphics card does with a frame is not in these numbers.
 
-"Of a core" means of one processor core.
+"Of a core" means of one processor core. Both of two runs are given where they differ.
 
-| | Limit | Measured |
-|---|---|---|
-| 12 panes, all idle | under 1% of a core | daemon 0.0%, page 0.4% |
-| An agent at work, spinner turning | 5% | page 3.5%, daemon 0.0% |
-| Typing while 4 other panes print without end | no visible lag | half of the keys within 15 ms, 95% within 21 ms |
-| Ctrl+C in a pane that prints without end | | prompt back within 56 ms |
-| Memory of the daemon, idle and then printing | no growth | 4 MB, then steady at 19 MB |
-| Script memory of the page, printing | no growth | 20 to 45 MB, up and down |
+| | Measured |
+|---|---|
+| Daemon with 12 idle terminals | 0.0% of a core, 4 MB |
+| Putting a frame together, idle | 1.4 ms, 95% within 1.9 ms |
+| The same while 4 terminals print without end | 1.6 and 1.7 ms, 95% within 2.2 ms, the longest 2.8 ms |
+| Processor time meanwhile | window 6 and 12% of a core, daemon 30 and 48% |
+| Memory meanwhile | window 144 MB, daemon 18 MB |
+| A key typed meanwhile in a fifth terminal, until its letter is there | half within 13 ms, 95% within 18 ms, the slowest 164 ms |
+| Ctrl+C in a terminal that prints without end, until the prompt is back | mostly 60 ms, up to 570 ms |
 
-The two last runs agree to within a few percent. In two of seven earlier runs 95% of the keys took 86 and 102 ms, with single frames of 130 to 290 ms. The page was never blocked for 50 ms in the runs that recorded it, so the delay came from outside it.
+A screen that shows 60 frames per second leaves 16.7 ms for each.
 
-With 4 panes printing, the page uses about one core. That is the drawing of 4 terminals at the screen's full rate.
+After Ctrl+C the program goes on printing at full speed until the shell has noticed. muxboard passes the key on at once, and has no output waiting that would still have to be shown.
 
-## What the measuring led to
+## What measuring led to
 
-- The spinner turned smoothly at first, which took 12.6% of a core for as long as any agent was working. In 8 steps it took 4.7 to 6% as a CSS animation, with single readings of up to 15%. A timer that sets the same 8 steps takes 3.1 to 3.5%, so that is what turns it now.
-- A busy program's output comes in pieces of about 450 bytes. The daemon now sends the first at once and gathers the rest for 5 ms.
-- A window that falls behind is sent nothing more until it has caught up, and then a replay. Before, everything piled up in the page.
+- A busy program's output comes in pieces of about 450 bytes. The daemon sends the first at once and gathers the rest for 5 ms.
+- A window that falls behind is sent nothing more until it has caught up, and then a replay. Before, everything piled up in it.
+- The spinner beside a working agent moves in 8 steps instead of smoothly, so that the window is not drawn 60 times a second for as long as any agent works.
 
 ## Not measured
 
-- The real app window, on either system.
-- Hours of use. Memory was watched for 30 seconds of the heaviest output, where it stayed level.
+- The window on a screen, and anything on a Mac.
+- Hours of use.

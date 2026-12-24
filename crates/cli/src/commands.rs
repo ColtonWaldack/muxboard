@@ -90,10 +90,10 @@ pub fn list(json: bool) -> Done {
             }
         }
     };
-    tabs(&model.loose, "");
     for folder in &model.folders {
         println!("{}/", folder.name);
         tabs(&folder.tabs, "  ");
     }
+    tabs(&model.loose, "");
     Ok(())
 }

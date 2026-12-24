@@ -44,7 +44,9 @@ pub fn collect(targets: &[&str]) -> Result<String> {
     let version = said(std::process::Command::new("rustc").arg("-vV"))?;
     let here = version.lines().find_map(|line| line.strip_prefix("host: ")).ok_or("rustc does not say what this system is")?;
     let here = [here];
-    let mut packages: Vec<Package> = vec![];
+    // Not a package: some of the window's icons.
+    let icons = include_str!("../../window/icons/LICENSE").replace("\r\n", "\n").trim().to_string();
+    let mut packages = vec![Package { name: "phosphor".into(), title: "Phosphor Icons (MIT)  https://phosphoricons.com".into(), texts: vec![icons] }];
     for target in if targets.is_empty() { &here } else { targets } {
         let tree = ["tree", "-q", "-p", "muxboard-window", "-p", "muxboard", "-e", "normal", "--prefix", "none", "--format", "{p}", "--target", *target];
         let tree = said(cargo().args(tree))?;

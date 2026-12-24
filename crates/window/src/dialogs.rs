@@ -143,7 +143,6 @@ impl Board {
                 Dialog::Approval(approval) => self.draw_approval(approval, cx),
             }
         };
-        let room = window.viewport_size();
         Some(
             deferred(
                 div()
@@ -153,8 +152,7 @@ impl Board {
                     .absolute()
                     .top_0()
                     .left_0()
-                    .w(room.width)
-                    .h(room.height)
+                    .size_full()
                     .p(px(16.0))
                     .flex()
                     .flex_col()
