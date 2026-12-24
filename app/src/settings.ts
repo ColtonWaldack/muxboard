@@ -33,9 +33,12 @@ export function showSettings(
   const fail = (error: unknown): void => {
     problem.textContent = error instanceof Error ? error.message : String(error);
   };
-  const save = async (changes: Partial<Config>): Promise<void> => {
+  let last = Promise.resolve();
+  /** Saves one change after the other, so that each builds on what the one before it left. */
+  const save = (changes: () => Partial<Config>): Promise<void> => {
     problem.textContent = "";
-    await hooks.change(changes).then((now) => { config = now; }, fail);
+    last = last.then(() => hooks.change(changes())).then((now) => { config = now; }).catch(fail);
+    return last;
   };
 
   const row = (target: string, label: string, help: string, ...control: Node[]) =>
@@ -50,7 +53,7 @@ export function showSettings(
     field.addEventListener("change", async () => {
       const wanted = changes();
       if (typeof wanted === "string") return fail(wanted);
-      await save(wanted);
+      await save(() => wanted);
       draw();
     });
     return field;
@@ -121,7 +124,7 @@ export function showSettings(
   const starts = config.start.map((start) => ({ ...start }));
   const startList = h("div", { class: "starts" });
   // A line that is not complete yet stays on screen, but is not saved.
-  const saveStarts = () => save({ start: starts.filter(({ name, command }) => name && command) });
+  const saveStarts = () => save(() => ({ start: starts.filter(({ name, command }) => name && command) }));
   const drawStarts = (): void => startList.replaceChildren(
     ...starts.map((start, i) => {
       const part = (key: "name" | "command", label: string) => {
@@ -163,28 +166,40 @@ export function showSettings(
     if (listening) listening.button.textContent = listening.label;
     listening = null;
   };
+  const buttonOf = (id: ActionId) => keys.querySelector<HTMLElement>(`[data-key="${id}"]`);
+  const listen = (id: ActionId): void => {
+    const button = buttonOf(id);
+    // First, because the button that loses the keyboard stops listening. A click alone does not move it on a Mac.
+    button?.focus();
+    stopListening();
+    if (!button) return;
+    listening = { id, button, label: button.textContent ?? "" };
+    button.textContent = "Press the new key";
+  };
   const drawKeys = (): void => {
+    const waiting = listening?.id;
+    // The row that has the keyboard. Its "Reset" may be gone afterwards.
+    const here = document.activeElement?.closest(".keys > div")?.querySelector<HTMLElement>("[data-key]")?.dataset.key as ActionId | undefined;
     const chords = new Map([...resolve(platform, config.keymap).bindings].map(([chord, id]) => [id, chord]));
     keys.replaceChildren(...search(actions, filter.value).map(({ id, title }) => {
       const chord = chords.get(id);
       const label = chord ? keyLabel(chord, platform) : "None";
-      const button = h("button", { class: "btn", "data-key": id, "aria-label": `${title}: ${label}`, onclick: () => {
-        stopListening();
-        listening = { id, button, label };
-        button.textContent = "Press the new key";
-        button.focus(); // A click alone does not do that on a Mac.
-      } }, label);
       return h("div", {}, h("span", {}, title),
         id in config.keymap && h("button", { class: "reset", "aria-label": `Reset ${title}`, onclick: () => void setKey(id, defaults(platform)[id]) }, "Reset"),
-        button);
+        h("button", { class: "btn", "data-key": id, "aria-label": `${title}: ${label}`, onclick: () => listen(id) }, label));
     }));
+    if (waiting) listen(waiting);
+    else if (here) buttonOf(here)?.focus();
   };
   const setKey = async (id: ActionId, chord: string | null): Promise<void> => {
-    const { keymap, taken } = rebind(platform, config.keymap, id, chord);
-    listening = null;
-    await save({ keymap });
+    stopListening();
+    let taken: ActionId | null = null;
+    await save(() => {
+      const next = rebind(platform, config.keymap, id, chord);
+      taken = next.taken;
+      return { keymap: next.keymap };
+    });
     drawKeys();
-    keys.querySelector<HTMLElement>(`[data-key="${id}"]`)?.focus();
     said.textContent = taken ? `“${actions.find((action) => action.id === taken)?.title}” had this key and has none now.` : HOW;
   };
   keys.addEventListener("keydown", (event) => {

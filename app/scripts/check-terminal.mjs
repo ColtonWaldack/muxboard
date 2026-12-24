@@ -164,7 +164,7 @@ await runChecks(async () => {
     if (first.line !== 12 || !first.path.endsWith(join("src", "a.rs"))) throw new Error(`opened ${JSON.stringify(first)}`);
     const address = await find(pane, "https://example");
     await page.hover(address);
-    await sleep(200);
+    await page.until(`${term(pane)}.host.title.includes("example.com")`, "where the link leads");
     await page.clickAt(address, { modifiers: ["ctrl"] });
     await page.until(`window.opened.at(-1).url === "https://example.com/x?y=1"`, "the address to open");
     const missing = await find(pane, "src/missing.rs");
@@ -329,6 +329,21 @@ await runChecks(async () => {
     await page.press("ctrl+shift+f");
     await page.until("document.activeElement.closest('.find')", "find on its own key");
     await page.press("escape");
+  });
+
+  await check("two keys changed in quick succession are both saved", async () => {
+    await page.press("ctrl+,");
+    await page.until("document.querySelector('.set[open]')", "the dialog");
+    await page.click("[data-page=keys]");
+    await page.eval(`for (const [id, letter] of [["close_tab", "U"], ["rename_tab", "Y"]]) {
+      const button = document.querySelector("[data-key=" + id + "]");
+      button.click();
+      button.dispatchEvent(new KeyboardEvent("keydown", { key: letter, code: "Key" + letter, ctrlKey: true, shiftKey: true, bubbles: true }));
+    }`);
+    await until(() => saved().keymap.rename_tab === "ctrl+shift+y", "the second key");
+    if (saved().keymap.close_tab !== "ctrl+shift+u") throw new Error(`the first is gone: ${JSON.stringify(saved().keymap)}`);
+    await page.press("escape");
+    await page.until("!document.querySelector('dialog')", "no dialog");
   });
 
   await check("the settings file opens from the dialog, and is made if there is none", async () => {
