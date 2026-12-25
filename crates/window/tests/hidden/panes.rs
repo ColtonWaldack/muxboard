@@ -329,7 +329,9 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
             if on.with(|board, _, _| board.panes[&two].screen.follows_mouse())? {
                 let at = on.text_place(two, "-screen")?;
                 on.click_at(at, PLAIN)?;
-                on.until("the cursor where it was clicked", |board, _| board.panes[&two].screen.cursor().is_some_and(|cursor| (4..=7).contains(&cursor.column))).await?;
+                let sent = on.with(|board, _, _| board.panes[&two].screen.mouse(muxboard_term::Mouse::Press(muxboard_term::Button::Left), 5, 0, Default::default()))?;
+                let what = format!("the cursor where it was clicked, for which {:?} was sent", String::from_utf8_lossy(&sent.unwrap_or_default()));
+                on.until(&what, |board, _| board.panes[&two].screen.cursor().is_some_and(|cursor| (4..=7).contains(&cursor.column))).await?;
                 ensure!(!on.with(|board, _, _| board.panes[&two].screen.has_selection())?, "the click also selected");
             }
             on.type_text(":q!")?;

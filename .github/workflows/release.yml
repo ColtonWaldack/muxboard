@@ -9,9 +9,10 @@ on:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
-      quick:
-        description: Only build the installers and try them out
-        type: boolean
+      only:
+        description: Only a part of it
+        type: choice
+        options: [all, window, installers]
 
 permissions:
   contents: read
@@ -61,23 +62,27 @@ jobs:
         run: |
           cargo --version
           if [ "$RUNNER_OS" = macOS ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
-      - if: ${{ !inputs.quick }}
+      - if: ${{ !inputs.only || inputs.only == 'all' }}
         run: cargo test --workspace --exclude muxboard-window --no-fail-fast
         env: &offline { HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9" }
       - name: The window, with real shells
-        if: ${{ !cancelled() && !inputs.quick }}
+        if: ${{ !cancelled() && inputs.only != 'installers' }}
         run: |
           mkdir -p "$RUNNER_TEMP/tried"
           cargo build -p muxboard
-          MB_SHOTS="$RUNNER_TEMP/tried" cargo test -p muxboard-window --no-fail-fast
+          MB_SHOTS="$RUNNER_TEMP/tried" cargo test -p muxboard-window --no-fail-fast | tee window.txt
+          # Every part has to say so by itself, or it may not have run.
+          for part in pictures panes terminal settings repos; do grep -q "^PASSED  $part" window.txt; done
         env: *offline
       - name: Only the window can type into a release build
-        if: ${{ !inputs.quick }}
+        if: ${{ !inputs.only || inputs.only == 'all' }}
         run: cargo test --release -p muxboard --test window
         env: *offline
-      - run: cargo run -p bundle -- ${{ matrix.bundle }}
+      - if: ${{ inputs.only != 'window' }}
+        run: cargo run -p bundle -- ${{ matrix.bundle }}
         env: *offline
       - name: Install it, open the window and watch the network
+        if: ${{ inputs.only != 'window' }}
         run: node tools/try-installer.mjs "$RUNNER_TEMP/tried"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -85,7 +90,8 @@ jobs:
           name: tried-${{ matrix.name }}
           path: ${{ runner.temp }}/tried
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: ${{ inputs.only != 'window' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer-${{ matrix.name }}
           path: |

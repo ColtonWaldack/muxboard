@@ -241,7 +241,8 @@ impl Hidden {
             let question = board.question.as_ref().map(|question| (question.title.clone(), question.body.clone()));
             let notice = board.notice.as_ref().map(|notice| notice.text.clone());
             let screen = board.front.and_then(|pane| Some(board.panes.get(&pane)?.screen.text().into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>()));
-            format!("question {question:?}, notice {notice:?}, sidebar {:?}, front {:?}, screen {screen:#?}", sidebar(board), board.front)
+            let cursor = board.front.and_then(|pane| board.panes.get(&pane)?.screen.cursor());
+            format!("question {question:?}, notice {notice:?}, sidebar {:?}, front {:?}, cursor {cursor:?}, screen {screen:#?}", sidebar(board), board.front)
         })
     }
 

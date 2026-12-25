@@ -19,7 +19,7 @@ mod settings;
 mod speed;
 mod terminal;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use gpui::*;
 use hidden::{Daemon, Hidden};
 use std::path::{Path, PathBuf};
@@ -37,25 +37,24 @@ fn main() {
         false => PARTS.into_iter().chain(OTHERS).filter(|part| named.iter().any(|name| name == part)).collect(),
     };
     assert!(!parts.is_empty(), "there is no such part: {named:?}");
-    let (tell, told) = std::sync::mpsc::channel();
     gpui_platform::application().with_quit_mode(QuitMode::Explicit).with_assets(muxboard_window::ui::Icons).run(move |cx| {
         cx.spawn(async move |cx| {
-            let mut result = Ok(());
+            let mut failed = false;
             for part in parts {
-                result = run(part, &shots, cx).await.with_context(|| part.to_string());
-                if result.is_err() {
-                    break;
+                match run(part, &shots, cx).await {
+                    Ok(()) => println!("PASSED  {part}\n"),
+                    Err(why) => {
+                        failed = true;
+                        println!("FAILED  {part}: {why:?}\n");
+                    }
                 }
             }
-            let _ = tell.send(result);
-            cx.update(|cx| cx.quit());
+            // Here, as an app on a Mac ends when it quits, and says that all went well.
+            std::process::exit(i32::from(failed));
         })
         .detach();
     });
-    if let Err(why) = told.try_recv().expect("it ran to its end") {
-        eprintln!("\nFAILED  {why:?}");
-        std::process::exit(1);
-    }
+    panic!("it did not run to its end");
 }
 
 async fn run(part: &str, shots: &Path, cx: &mut AsyncApp) -> Result<()> {
