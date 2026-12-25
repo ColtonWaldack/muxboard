@@ -5,6 +5,7 @@ use crate::hidden::*;
 use anyhow::{ensure, Context as _, Result};
 use gpui::{point, px};
 use muxboard_core::config::Sound;
+use muxboard_core::keymap::Action;
 use muxboard_window::alerts::Effect;
 
 pub async fn run(on: &mut Hidden) -> Result<()> {
@@ -24,7 +25,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
     });
 
     let two = check!("split right by key gives a second shell that has the keyboard", {
-        on.press("alt+shift+=")?;
+        on.act(Action::SplitRight)?;
         on.until("the new pane in front", |board, _| panes_on_screen(board) == 2 && board.front.is_some_and(|front| front != one)).await?;
         let two = on.prompt().await?;
         on.runs("typed", "-two").await?;
@@ -33,7 +34,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
     });
 
     let three = check!("split down from the palette", {
-        on.press("ctrl+shift+p")?;
+        on.act(Action::Palette)?;
         on.type_text("split down")?;
         on.until("it to be marked", |board, _| marked(board) == "Split down").await?;
         on.press("enter")?;
@@ -42,9 +43,9 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
     });
 
     check!("focus moves by direction and by click", {
-        for (key, pane) in [("alt+left", one), ("alt+right", two), ("alt+down", three), ("alt+up", two)] {
-            on.press(key)?;
-            ensure!(on.front()? == pane, "{key} went to {} and not {pane}", on.front()?);
+        for (action, pane) in [(Action::FocusLeft, one), (Action::FocusRight, two), (Action::FocusDown, three), (Action::FocusUp, two)] {
+            on.act(action)?;
+            ensure!(on.front()? == pane, "{action:?} went to {} and not {pane}", on.front()?);
         }
         let at = on.pane_place(one)?;
         on.click_at(at, PLAIN)?;
@@ -66,17 +67,17 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         .await?;
         let picture = on.shoot("20-asks")?;
         ensure!(crate::pictures::count(&picture, 0xf0ac42) > 1500, "a ring around the pane that asks");
-        on.press("ctrl+shift+j")?;
+        on.act(Action::Jump)?;
         ensure!(on.front()? == three, "it went elsewhere");
         Ok(())
     });
 
     check!("a question left unanswered is still open, and an answer settles it", {
-        on.press("alt+left")?;
+        on.act(Action::FocusLeft)?;
         on.until("it to ask again", |board, _| state_of(board, three) == "needs").await?;
-        on.press("ctrl+shift+j")?;
+        on.act(Action::Jump)?;
         on.type_text("1")?;
-        on.press("alt+left")?;
+        on.act(Action::FocusLeft)?;
         on.until("work going on", |board, _| state_of(board, three) == "working").await?;
         let daemon = on.daemon.as_ref().unwrap();
         daemon.hook(three, "Stop", r#"{"last_assistant_message":"**All** tests pass.\n\nMore.","background_tasks":[]}"#)?;
@@ -88,8 +89,8 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         let at = on.pane_place(three)?;
         on.click_at(at, PLAIN)?;
         on.until("nothing left to do", |board, _| state_of(board, three) == "idle").await?;
-        on.press("escape")?; // Clears the "1" typed at the shell.
-        on.press("alt+left")
+        on.empty_line()?; // Of the "1".
+        on.act(Action::FocusLeft)
     });
 
     check!("the desktop is told once, and only while the window is not in use", {
@@ -157,16 +158,16 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
     });
 
     check!("closing a pane by key gives its room and the keyboard to its neighbour", {
-        on.press("alt+right")?;
-        on.press("alt+down")?;
+        on.act(Action::FocusRight)?;
+        on.act(Action::FocusDown)?;
         ensure!(on.front()? == three, "the bottom right pane is not in front");
-        on.press("ctrl+shift+w")?;
+        on.act(Action::ClosePane)?;
         on.until("two panes", |board, _| panes_on_screen(board) == 2 && board.front == Some(two)).await?;
         on.runs("still", "-here").await
     });
 
     check!("a new terminal gets its own row, a name of its own, and Ctrl+Tab goes there", {
-        on.press("ctrl+shift+t")?;
+        on.act(Action::NewTab)?;
         reads(on, "home, home").await?;
         on.until("it on screen", |board, _| panes_on_screen(board) == 1).await?;
         on.double_click("home")?;
@@ -180,7 +181,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         reads(on, "home, home").await?;
         on.press("ctrl+tab")?;
         on.prompt().await?;
-        on.press("ctrl+shift+p")?;
+        on.act(Action::Palette)?;
         on.type_text("rename terminal")?;
         on.press("enter")?;
         on.until("a field for the name", |board, _| board.renaming.is_some()).await?;
@@ -190,7 +191,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
     });
 
     check!("a terminal with nothing running in it closes without a question", {
-        on.press("ctrl+shift+p")?;
+        on.act(Action::Palette)?;
         on.type_text("close terminal")?;
         on.press("enter")?;
         reads(on, "home").await?;
@@ -252,7 +253,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         on.click("third-folder")?;
         on.daemon.as_ref().unwrap().tool(two, &["notify", "over here"], "")?;
         on.until("the need", |board, _| state_of(board, two) == "needs").await?;
-        on.press("ctrl+shift+j")?;
+        on.act(Action::Jump)?;
         ensure!(on.front()? == two, "it went elsewhere");
         on.click("Base")?;
         reads(on, "Code review: third-folder, second-folder | Base: home | ").await
@@ -262,11 +263,11 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         on.click("New terminal in Code review")?;
         reads(on, "Code review: third-folder, second-folder, second-folder | Base: home | ").await?;
         on.until("it in front", |board, _| board.selected == muxboard_core::status::order(&board.model).get(2).copied()).await?;
-        on.press("ctrl+alt+4")?;
+        on.act(Action::Tab(4))?;
         ensure!(on.front()? == two, "the fourth terminal");
-        on.press("ctrl+alt+3")?;
+        on.act(Action::Tab(3))?;
         on.prompt().await?;
-        on.press("ctrl+shift+p")?;
+        on.act(Action::Palette)?;
         on.type_text("close terminal")?;
         on.press("enter")?;
         reads(on, "Code review: third-folder, second-folder | Base: home | ").await
@@ -280,10 +281,10 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
     check!("the sidebar hides and comes back", {
         let width = |board: &mut muxboard_window::board::Board| board.panes[&board.front.unwrap()].area.size.width;
         let before = on.with(|board, _, _| width(board))?;
-        on.press("ctrl+shift+b")?;
+        on.act(Action::ToggleSidebar)?;
         on.draw()?;
         ensure!(!on.is_there("New terminal")? && on.with(|board, _, _| width(board))? > before, "it is still there");
-        on.press("ctrl+shift+b")?;
+        on.act(Action::ToggleSidebar)?;
         ensure!(on.is_there("New terminal")?, "it did not come back");
         Ok(())
     });
@@ -303,7 +304,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
     });
 
     check!("opening the window again brings back the layout and the earlier output", {
-        on.press("ctrl+alt+3")?;
+        on.act(Action::Tab(3))?;
         ensure!(on.front()? == two, "the terminal of the start in front");
         on.reopen().await?;
         reads(on, "Code review: third-folder, second-folder | home").await?;
@@ -327,6 +328,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
                 .await?;
             }
             if on.with(|board, _, _| board.panes[&two].screen.follows_mouse())? {
+                sleep(500, &on.cx).await; // Until the last change of its size is dealt with.
                 let at = on.text_place(two, "-screen")?;
                 on.click_at(at, PLAIN)?;
                 let sent = on.with(|board, _, _| board.panes[&two].screen.mouse(muxboard_term::Mouse::Press(muxboard_term::Button::Left), 5, 0, Default::default()))?;
@@ -346,7 +348,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         let pane = on.prompt().await?;
         on.enter(if WINDOWS { "Start-Sleep 60" } else { "sleep 60" })?;
         on.until("the command to run", |board, _| board.model.panes[&pane].running.is_some()).await?;
-        on.press("ctrl+shift+w")?;
+        on.act(Action::ClosePane)?;
         on.until("the question", |board, _| title(board) == "Close third-folder?").await?;
         on.press("escape")?;
         ensure!(on.with(|board, _, _| title(board).is_empty())?, "Escape did not close it");
@@ -373,7 +375,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         let data = on.daemon.as_ref().unwrap().data.clone();
         on.with(|board, _, _| board.send(muxboard_core::protocol::Request::StopAll))?;
         on.until("the offer", |board, _| board.link.is_none() && board.notice.as_ref().is_some_and(|notice| notice.start_again)).await?;
-        on.press("ctrl+shift+t")?;
+        on.act(Action::NewTab)?;
         sleep(200, &on.cx).await;
         ensure!(on.with(|board, _, _| board.notice.as_ref().is_some_and(|notice| notice.start_again))?, "another notice took its place");
         ensure!(on.is_there("Start again")?, "no button to start it again");

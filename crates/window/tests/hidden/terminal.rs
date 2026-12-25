@@ -4,6 +4,7 @@ use crate::check;
 use crate::hidden::*;
 use anyhow::{ensure, Context as _, Result};
 use gpui::{point, px, AppContext as _, InputEvent as _, Keystroke, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent};
+use muxboard_core::keymap::Action;
 use muxboard_window::alerts::Effect;
 use std::path::Path;
 
@@ -24,7 +25,11 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
     on.until("the folder", |board, _| board.front.is_some()).await?;
     let pane = on.prompt().await?;
 
-    check!("a prompt that wraps stays whole while the window changes its size", {
+    if !WINDOWS {
+        on.enter("PS1='%1~ %# '")?;
+        on.shows(pane, "work place %").await?;
+    }
+    check!("a prompt stays whole while the window changes its size", {
         // First with it at the top of an empty screen, and then with a full one.
         for full in [false, true] {
             if full {
@@ -58,7 +63,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         on.prompt().await?;
         let at = on.text_place(pane, "banana")?;
         on.click_at(at, Press { clicks: 2, ..PLAIN })?;
-        on.press(if WINDOWS { "ctrl+shift+c" } else { "cmd+c" })?;
+        on.act(Action::Copy)?;
         ensure!(on.effects()? == [Effect::Copy("banana".into())], "another word");
         Ok(())
     });
@@ -115,7 +120,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         on.drag(point(bar, area.bottom() - px(20.0)), point(bar, area.top() + px(2.0)))?;
         let (offset, history) = on.with(|board, _, _| board.panes[&pane].screen.scrolled())?;
         ensure!(offset == history && history > 0, "{offset} of {history}");
-        on.press("escape")?;
+        on.empty_line()?;
         ensure!(on.with(|board, _, _| board.panes[&pane].screen.scrolled().0)? == 0, "it stayed up there");
         Ok(())
     });
@@ -149,7 +154,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
     });
 
     check!("find counts the matches, steps through them, and gives the keyboard back", {
-        on.press(if WINDOWS { "ctrl+shift+f" } else { "cmd+f" })?;
+        on.act(Action::Find)?;
         on.type_text("BANANA")?;
         let count = |board: &mut muxboard_window::board::Board| board.find.as_ref().map(|find| (find.at + 1, find.found.len())).unwrap_or_default();
         let (at, all) = on.with(|board, _, _| count(board))?;
@@ -166,13 +171,13 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         ensure!(on.with(|board, _, _| board.find.is_none())?, "the field stayed");
         on.runs("typing", "-again").await?;
         // Going to another pane ends it as well, and takes the keyboard along.
-        on.press(if WINDOWS { "ctrl+shift+f" } else { "cmd+f" })?;
-        on.press(if WINDOWS { "alt+shift+=" } else { "cmd+d" })?;
+        on.act(Action::Find)?;
+        on.act(Action::SplitRight)?;
         on.until("the new pane in front", |board, _| panes_on_screen(board) == 2 && board.front != Some(pane)).await?;
         ensure!(on.with(|board, _, _| board.find.is_none())?, "it is still finding");
         on.prompt().await?;
         on.runs("typed", "-elsewhere").await?;
-        on.press(if WINDOWS { "ctrl+shift+w" } else { "cmd+w" })?;
+        on.act(Action::ClosePane)?;
         on.until("one pane", |board, _| panes_on_screen(board) == 1).await
     });
 
@@ -198,7 +203,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         ensure!(larger < normal, "{larger} columns, and {normal} before");
         on.reopen().await?;
         on.until("the same size", |board, _| board.panes.get(&pane).is_some_and(|pane| pane.screen.size().0 == larger)).await?;
-        on.press(if WINDOWS { "ctrl+0" } else { "cmd+0" })?;
+        on.act(Action::ZoomReset)?;
         ensure!(columns(on)? == normal, "not the normal size");
         on.shows(pane, "typing-again").await
     });
@@ -229,17 +234,17 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
     });
 
     check!("a dropped file types its path into the pane it was dropped on", {
-        on.press(if WINDOWS { "alt+shift+=" } else { "cmd+d" })?;
+        on.act(Action::SplitRight)?;
         on.until("the new pane in front", |board, _| panes_on_screen(board) == 2 && board.front != Some(pane)).await?;
         let other = on.prompt().await?;
         let dropped = work.join("src").join("a.rs");
         on.with(|board, window, cx| board.drop_files(pane, &[dropped], window, cx))?;
         ensure!(on.front()? == pane, "the pane is not in front");
-        on.until("the path", |board, _| all_text(board, pane).replace('\n', "").contains("work place")).await?;
-        on.press(if WINDOWS { "escape" } else { "ctrl+c" })?; // What empties the line.
+        on.until("the path", |board, _| all_text(board, pane).replace('\n', "").contains(if WINDOWS { "work place" } else { "work\\ place" })).await?;
+        on.empty_line()?;
         let at = on.pane_place(other)?;
         on.click_at(at, PLAIN)?;
-        on.press(if WINDOWS { "ctrl+shift+w" } else { "cmd+w" })?;
+        on.act(Action::ClosePane)?;
         on.until("one pane", |board, _| panes_on_screen(board) == 1).await?;
         sleep(200, &on.cx).await; // Until the shell knows that it has all the room again.
         Ok(())
@@ -262,7 +267,7 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         on.shows(pane, "line 200 end").await?;
         ensure!(on.text(pane)?.contains("line 2 end"), "nothing to clear");
         on.prompt().await?;
-        on.press(if WINDOWS { "ctrl+shift+k" } else { "cmd+k" })?;
+        on.act(Action::Clear)?;
         on.until("only the screen to be left", |board, _| {
             let text = all_text(board, pane);
             !text.contains("line 2 end") && text.contains("line 200 end")

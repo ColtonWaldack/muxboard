@@ -121,35 +121,39 @@ pub async fn run(hidden: &mut Hidden) -> Result<()> {
 
     // Held over the second row of the second folder, a terminal lands before that row.
     let listed = |board: &Board, at: usize| board.model.folders[at].tabs.iter().map(|tab| board.model.title(*tab)).collect::<Vec<_>>();
-    hidden.draw()?;
-    hidden.mouse(Mouse::Down, point(px(80.0), px(313.0)), PLAIN)?;
-    for (x, y) in [(84.0, 300.0), (100.0, 230.0), (110.0, 214.0)] {
-        hidden.mouse(Mouse::Drag, point(px(x), px(y)), PLAIN)?;
+    let (from, to) = (hidden.place("PowerShell")?, hidden.place("Write refund tests")?);
+    hidden.mouse(Mouse::Down, from, PLAIN)?;
+    for part in [0.1, 0.8, 1.0] {
+        hidden.mouse(Mouse::Drag, from + (to - from) * part, PLAIN)?;
         hidden.draw()?;
     }
     hidden.shoot("9-dragging")?;
-    hidden.mouse(Mouse::Up, point(px(110.0), px(214.0)), PLAIN)?;
+    hidden.mouse(Mouse::Up, to, PLAIN)?;
     let (into, loose) = hidden.with(|board, _, _| (listed(board, 1), board.model.loose.len()))?;
     ensure!(into == ["Retry failed webhooks", "PowerShell", "Write refund tests"] && loose == 0, "it was dropped in: {into:?}");
 
-    hidden.draw()?;
-    hidden.mouse(Mouse::Move, point(px(281.0), px(155.0)), PLAIN)?;
+    let plus = hidden.place("New terminal in payments-api")?;
+    hidden.mouse(Mouse::Move, plus, PLAIN)?;
     sleep(1200, &hidden.cx).await;
     hidden.shoot("10-hint")?;
     hidden.mouse(Mouse::Move, point(px(700.0), px(600.0)), PLAIN)?;
 
     // A click on a folder closes it, and a second one opens it again.
+    let first = hidden.place("storefront")?;
     for closed in [true, false] {
-        hidden.mouse(Mouse::Down, point(px(90.0), px(33.0)), PLAIN)?;
-        hidden.mouse(Mouse::Up, point(px(90.0), px(33.0)), PLAIN)?;
+        hidden.mouse(Mouse::Down, first, PLAIN)?;
+        hidden.mouse(Mouse::Up, first, PLAIN)?;
         ensure!(hidden.with(|board, _, _| board.model.folders[0].collapsed)? == closed, "a click opens and closes a folder");
         hidden.draw()?;
     }
 
     // Selecting with the mouse. Nothing is copied, as the clipboard is the user's own.
-    hidden.mouse(Mouse::Down, point(px(324.0), px(97.0)), PLAIN)?;
-    hidden.mouse(Mouse::Drag, point(px(362.0), px(97.0)), PLAIN)?;
-    hidden.mouse(Mouse::Up, point(px(362.0), px(97.0)), PLAIN)?;
+    let cell = hidden.with(|board, _, _| board.letters.as_ref().map(|letters| letters.cell))?.unwrap_or_default();
+    let from = hidden.text_place(pane, "I'll start")? - point(cell.width, px(0.0));
+    let to = from + point(cell.width * 4.3, px(0.0));
+    hidden.mouse(Mouse::Down, from - point(cell.width * 0.4, px(0.0)), PLAIN)?;
+    hidden.mouse(Mouse::Drag, to, PLAIN)?;
+    hidden.mouse(Mouse::Up, to, PLAIN)?;
     let selected_text = hidden.with(|board, _, _| board.panes[&pane].screen.selected_text())?;
     ensure!(selected_text.as_deref() == Some("I'll "), "it selected {selected_text:?}");
 

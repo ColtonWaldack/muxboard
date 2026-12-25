@@ -3,6 +3,7 @@
 
 use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use gpui::{prelude::*, *};
+use muxboard_core::keymap::{Action, Chord};
 use muxboard_core::layout::places;
 use muxboard_core::model::{Id, PaneState};
 use muxboard_core::status;
@@ -183,6 +184,18 @@ impl Hidden {
             self.stroke(stroke(chord))?;
         }
         Ok(())
+    }
+
+    /// Presses the key that an action has on this system.
+    pub fn act(&mut self, action: Action) -> Result<()> {
+        let Chord { ctrl, alt, shift, cmd, key } = action.default_key(!WINDOWS).with_context(|| format!("{action:?} has no key"))?;
+        let held = [(ctrl, "ctrl+"), (alt, "alt+"), (shift, "shift+"), (cmd, "cmd+")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name);
+        self.press(&(held.collect::<String>() + &key))
+    }
+
+    /// Empties the line that is typed at a shell.
+    pub fn empty_line(&mut self) -> Result<()> {
+        self.press(if WINDOWS { "escape" } else { "ctrl+u" })
     }
 
     /// Returns whether anything took the key. What nobody takes is left to the system.
