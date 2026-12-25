@@ -28,8 +28,9 @@ replace-with = "included"
 [source.included]
 directory = "vendor"
 `);
-// A package can have both README.md and Readme.md. Keep one, and let cargo not compare it with
-// the checksum it had, as the other may be the one that is asked for.
+// Files with names that Windows cannot unpack are left out, such as an issue template with an emoji
+// in its name. A package can have both README.md and Readme.md. Keep one, and let cargo not compare
+// it with the checksum it had, as the other may be the one that is asked for.
 const packages = readdirSync(join(out, "vendor"));
 for (const name of packages) {
   const dir = join(out, "vendor", name);
@@ -37,12 +38,13 @@ for (const name of packages) {
   const kept = new Map();
   for (const file of Object.keys(about.files)) {
     const first = kept.get(file.toLowerCase());
-    if (!first) { kept.set(file.toLowerCase(), file); continue; }
+    const unreadable = /[^ -~]/.test(file);
+    if (!first && !unreadable) { kept.set(file.toLowerCase(), file); continue; }
     rmSync(join(dir, file));
     delete about.files[file];
-    delete about.files[first];
+    if (first) delete about.files[first];
     writeFileSync(join(dir, ".cargo-checksum.json"), JSON.stringify(about));
-    console.log(`${name}: ${file} left out for ${first}`);
+    console.log(`${name}: ${file} left out${first ? ` for ${first}` : ""}`);
   }
 }
 

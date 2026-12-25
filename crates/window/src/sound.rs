@@ -169,8 +169,7 @@ mod system {
 
     pub fn play(sound: Sound) {
         if sound == Sound::System {
-            // SAFETY: it has no conditions. It is the alert sound chosen in the system's settings.
-            unsafe { NSBeep() };
+            NSBeep(); // The alert sound chosen in the system's settings.
             return;
         }
         let made = NSSound::initWithData(NSSound::alloc(), &NSData::with_bytes(&wav(sound)));
