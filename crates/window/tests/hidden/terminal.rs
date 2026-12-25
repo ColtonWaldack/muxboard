@@ -205,7 +205,9 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         on.until("the same size", |board, _| board.panes.get(&pane).is_some_and(|pane| pane.screen.size().0 == larger)).await?;
         on.act(Action::ZoomReset)?;
         ensure!(columns(on)? == normal, "not the normal size");
-        on.shows(pane, "typing-again").await
+        on.shows(pane, "typing-again").await?;
+        sleep(300, &on.cx).await; // Until the shell knows. It would draw what is typed now for the old width.
+        Ok(())
     });
 
     check!("Ctrl+click opens a file at its line and an address, a plain click does not", {
