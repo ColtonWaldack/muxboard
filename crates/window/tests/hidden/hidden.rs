@@ -37,7 +37,7 @@ pub enum Mouse {
 }
 
 /// A key press as the system reports it, for a chord such as `ctrl+shift+p` or a character.
-fn stroke(chord: &str) -> Keystroke {
+pub fn stroke(chord: &str) -> Keystroke {
     let mut held = Modifiers::default();
     let mut key = chord;
     while let Some((modifier, rest)) = key.split_once('+').filter(|(modifier, rest)| !modifier.is_empty() && !rest.is_empty()) {
@@ -185,11 +185,13 @@ impl Hidden {
         Ok(())
     }
 
-    fn stroke(&mut self, keystroke: Keystroke) -> Result<()> {
+    /// Returns whether anything took the key. What nobody takes is left to the system.
+    pub fn stroke(&mut self, keystroke: Keystroke) -> Result<bool> {
         self.draw()?;
         self.cx.update_window(self.window.into(), |_, window, cx| {
-            window.dispatch_keystroke(keystroke.clone(), cx);
+            let taken = window.dispatch_keystroke(keystroke.clone(), cx);
             window.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+            taken
         })
     }
 

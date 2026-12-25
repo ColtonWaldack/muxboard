@@ -5,7 +5,9 @@ use crate::board::{now, Board, MAC};
 use crate::look::{hsla, Look};
 use crate::ui::px;
 use gpui::{prelude::*, *};
+use muxboard_core::links::shorten;
 use muxboard_core::model::Id;
+use muxboard_core::project::is_invisible;
 use muxboard_core::protocol::Request;
 use muxboard_term::{Button, CursorShape, Mods, Mouse, Screen, Style as CellStyle};
 use std::time::{Duration, Instant};
@@ -19,8 +21,9 @@ const SETTLE: Duration = Duration::from_millis(40);
 const NUDGE: Duration = Duration::from_millis(150);
 /// The daemon keeps 2 MB per pane. A replay near that size may have lost its beginning.
 const REPLAY_MAYBE_CUT: usize = 2 * 1024 * 1024 - 8192;
-/// Scrolling by one notch of a wheel.
-const NOTCH_LINES: f32 = 3.0;
+/// Rows for what the system reports as a line of a wheel. Windows reports as many as the user has set
+/// for a notch, and a Mac one for each.
+const WHEEL_ROWS: f32 = if MAC { 3.0 } else { 1.0 };
 
 pub struct Pane {
     pub screen: Screen,
@@ -43,6 +46,10 @@ impl Pane {
 
 pub(crate) fn mods(held: Modifiers) -> Mods {
     Mods { shift: held.shift, alt: held.alt, ctrl: held.control }
+}
+
+fn is_invisible_in_line(c: char) -> bool {
+    !matches!(c, '\r' | '\t') && is_invisible(c)
 }
 
 /// The font of terminals and the size of its letters.
@@ -254,6 +261,11 @@ impl Board {
         if let Some(find) = self.find.as_mut().filter(|find| find.pane == id) {
             find.stale = true;
         }
+        self.scrolled(id);
+    }
+
+    /// Something else is under the mouse now.
+    pub(crate) fn scrolled(&mut self, id: Id) {
         if self.hovered.as_ref().is_some_and(|hovered| hovered.pane == id) {
             self.hovered = None;
             self.cell = None;
@@ -305,20 +317,33 @@ impl Board {
         if state.exit_code.is_some() {
             if stroke.key == "enter" {
                 self.send(Request::RestartPane { pane: id });
+                self.tell_size(id, 0); // It would start with a size of its own.
             }
             return true;
         }
         let agent = muxboard_core::status::is_agent(state);
         let Some(pane) = self.panes.get_mut(&id) else { return false };
         let mods = mods(held);
-        let data = if agent && stroke.key == "enter" && mods == (Mods { shift: true, ..Mods::default() }) {
+        let only_shift = mods == (Mods { shift: true, ..Mods::default() });
+        if only_shift && matches!(stroke.key.as_str(), "pageup" | "pagedown") && !pane.screen.full_screen() {
+            let page = pane.screen.size().1.saturating_sub(1).max(1) as i32;
+            pane.screen.scroll(if stroke.key == "pageup" { page } else { -page });
+            self.scrolled(id);
+            cx.notify();
+            return true;
+        }
+        let data = if agent && stroke.key == "enter" && only_shift {
             Some(b"\x1b\r".to_vec()) // Alt+Enter, which agents take as a new line.
         } else {
             pane.screen.key(&stroke.key, stroke.key_char.as_deref(), mods)
         };
         let Some(data) = data.filter(|_| !held.platform) else { return false };
+        let back = pane.screen.scrolled().0 > 0;
         pane.screen.scroll_to_end();
         pane.screen.unselect(); // So that the next Ctrl+C is for the program again.
+        if back {
+            self.scrolled(id);
+        }
         self.type_into(id, data);
         cx.notify();
         true
@@ -339,10 +364,13 @@ impl Board {
         if !pane.screen.runs_when_pasted(text) {
             return self.type_into(id, data);
         }
-        let count = text.trim_end().lines().count();
+        // What is shown is what would be sent, with nothing hidden behind a lot of blank space.
+        let sent = String::from_utf8_lossy(&data).replace(is_invisible_in_line, "");
+        let lines: Vec<&str> = sent.trim_end().split('\r').collect();
+        let count = lines.len();
         let title = if count == 1 { "Paste and run this line?".into() } else { format!("Paste and run {count} lines?") };
-        let short = |line: &str| line.chars().take(120).filter(|c| !c.is_control()).collect::<String>() + if line.chars().count() > 120 { "…" } else { "" };
-        let shown: Vec<String> = text.trim_end().lines().take(8).map(short).collect();
+        let short = |line: &&str| shorten(&line.split_whitespace().collect::<Vec<_>>().join(" "), 240);
+        let shown: Vec<String> = lines.iter().take(8).map(short).collect();
         let more = if count > shown.len() { format!("\n… and {} more", count - shown.len()) } else { String::new() };
         let body = format!("This terminal runs a line as soon as it is pasted.\n\n{}{more}", shown.join("\n"));
         self.ask(title, body, &["Cancel", "Paste"], window, cx, move |board, answer, _, _| {
@@ -374,10 +402,15 @@ impl Board {
         let place = self.text_at(id, event.position, window);
         let held = mods(event.modifiers);
         let Some(pane) = self.panes.get_mut(&id) else { return };
+        // Windows and Macs turn the wheel sideways while Shift is held.
+        let sideways = |x: f32, y: f32| if held.shift && y == 0.0 { x } else { y };
         pane.scrolled += match event.delta {
-            ScrollDelta::Lines(lines) => lines.y * NOTCH_LINES,
-            ScrollDelta::Pixels(pixels) => pixels.y / height,
+            ScrollDelta::Lines(lines) => sideways(lines.x, lines.y) * WHEEL_ROWS,
+            ScrollDelta::Pixels(pixels) => sideways(pixels.x / height, pixels.y / height),
         };
+        // Windows can be set to a screen for each notch, and reports a huge number for that.
+        let screen = pane.screen.size().1 as f32;
+        pane.scrolled = pane.scrolled.clamp(-screen, screen);
         let lines = pane.scrolled.trunc();
         pane.scrolled -= lines;
         if lines == 0.0 {
@@ -394,6 +427,10 @@ impl Board {
             self.type_into(id, press.repeat(lines.abs() as usize));
         } else {
             pane.screen.scroll(lines as i32);
+            self.scrolled(id);
+            if self.entered_cell(id, event.position, window) {
+                self.look_for_link(id, cx);
+            }
         }
         cx.notify();
     }

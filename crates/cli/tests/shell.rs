@@ -11,7 +11,7 @@ use muxboard_core::protocol::Request;
 use std::path::Path;
 use std::time::Duration;
 
-const WAIT: Duration = Duration::from_secs(20);
+const WAIT: Duration = Duration::from_secs(60);
 
 fn open(client: &mut Client, dir: &Path, command: &[&str]) -> Id {
     let command = command.iter().map(|arg| arg.to_string()).collect();

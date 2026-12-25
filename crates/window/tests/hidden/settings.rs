@@ -3,6 +3,7 @@
 use crate::check;
 use crate::hidden::*;
 use anyhow::{ensure, Context as _, Result};
+use gpui::{point, px};
 use muxboard_core::config::{Sound, Theme};
 use muxboard_window::alerts::Effect;
 use muxboard_window::board::Board;
@@ -87,8 +88,28 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         on.click("Theme")?;
         on.click("Theme")?;
         ensure!(on.with(|board, _, _| board.choosing.is_none())?, "a second click did not close the list");
+        // Once it is open the arrows stay in the list, and Enter takes the line they are on.
         on.click("Theme")?;
-        on.click("Dark")
+        on.press("up up up up enter")?;
+        ensure!(on.with(|board, _, _| board.config.theme == Theme::Dark && !board.config.folder_colors)?, "another choice, or another setting");
+        saved(on, "the theme", |saved| saved["theme"] == "dark").await
+    });
+
+    check!("what was typed and not entered is saved when the dialog is closed", {
+        let all = if WINDOWS { "ctrl+a" } else { "cmd+a" };
+        on.click("Font")?;
+        on.press(all)?;
+        on.type_text("Consolas")?;
+        on.press("escape")?;
+        ensure!(on.with(|board, _, _| board.dialog.is_none())?, "it is still open");
+        saved(on, "the font", |saved| saved["font_family"] == "Consolas").await?;
+        on.press(settings)?;
+        on.click("Font")?;
+        on.press(all)?;
+        on.type_text("Courier New")?;
+        on.click_at(point(px(4.0), px(4.0)), PLAIN)?;
+        saved(on, "the font", |saved| saved["font_family"] == "Courier New").await?;
+        on.press(settings)
     });
 
     check!("the size of the whole window changes, and everything can still be clicked", {

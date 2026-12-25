@@ -96,7 +96,7 @@ A terminal shows text from everywhere: logs, web pages, other people's repos, wh
 
 It starts your agents as you would, without wrappers or extra flags, and never changes their permission mode.
 
-No software can promise to have no holes, and this one is young. It has had one security review, done by an AI, before the window was rewritten in version 0.5. What it found is fixed or documented. Dependencies are checked for known vulnerabilities before every release. [SECURITY.md](SECURITY.md) has the details, the limits, and how to report a problem.
+No software can promise to have no holes, and this one is young. Its code has been searched for security problems twice, both times by an AI. What that found is fixed or documented. Dependencies are checked for known vulnerabilities before every release. [SECURITY.md](SECURITY.md) has the details, the limits, and how to report a problem.
 
 ## Compared with cmux
 
@@ -133,6 +133,7 @@ The idea comes from cmux. muxboard shares no code with it and is not affiliated 
 |---|---|---|
 | Terminal 1 to 9, from the top of the sidebar | Ctrl+Alt+1 to 9 | ⌘1 to ⌘9 |
 | Copy, paste | Ctrl+C with text selected, Ctrl+V, or a right click | ⌘C, ⌘V |
+| Scroll back a page | Shift+PageUp | ⇧PageUp |
 | Find, clear scrollback | Ctrl+Shift+F, Ctrl+Shift+K | ⌘F, ⌘K |
 | Larger, smaller, normal text | Ctrl+=, Ctrl+-, Ctrl+0 | ⌘=, ⌘-, ⌘0 |
 | Open the folder in the editor | Ctrl+Shift+E | ⌘⇧E |

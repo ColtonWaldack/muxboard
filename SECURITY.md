@@ -69,4 +69,4 @@ This is checked, not just promised: a release cannot be built with a networking 
 
 ## Reviews
 
-In December 2026 the code was read for ways to attack it, by an AI reviewer that had not written it. It found three serious problems and several smaller ones. All of them were fixed before the first release, or are listed above. The window was written anew after that, in version 0.5, and has not been reviewed this way. No outside firm has audited muxboard.
+In December 2026 the code was read for ways to attack it, by an AI reviewer that had not written it. It found three serious problems and several smaller ones. All of them were fixed before the first release, or are listed above. The window was written anew in version 0.5 and read the same way. That found five problems, among them a question before pasting that did not show every line, and a link whose real address could be cut off. They are fixed as well. No outside firm has audited muxboard.

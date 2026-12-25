@@ -197,7 +197,7 @@ impl Board {
             .children(self.find.as_ref().filter(|find| find.pane == id).map(|find| self.find_bar(find, cx)))
             .children(hovered.map(|hovered| {
                 let says = self.link_hint(hovered);
-                sheet(look).absolute().bottom(px(6.0)).left(px(14.0)).max_w(relative(0.9)).px(px(9.0)).py(px(3.0)).rounded(px(7.0)).text_size(px(12.0)).truncate().child(says)
+                sheet(look).absolute().bottom(px(6.0)).left(px(14.0)).max_w(relative(0.9)).px(px(9.0)).py(px(3.0)).rounded(px(7.0)).text_size(px(12.0)).child(says)
             }))
             .when(asks, |pane| pane.child(div().absolute().top_0().left_0().size_full().border_2().border_color(look.amber)))
     }

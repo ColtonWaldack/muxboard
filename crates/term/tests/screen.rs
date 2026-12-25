@@ -156,3 +156,41 @@ fn an_update_the_program_never_finishes_is_shown_in_the_end() {
     assert_eq!(screen.text()[0], "half");
     assert_eq!(screen.held_until(), None);
 }
+
+#[test]
+fn an_endless_title_or_link_is_cut_short() {
+    let mut screen = screen("");
+    screen.feed(b"\x1b]8;;https://a.example/");
+    for _ in 0..100 {
+        screen.feed(&[b'x'; 1000]);
+    }
+    screen.feed(b"\x1b\\link\x1b]8;;\x07 text");
+    assert_eq!(screen.text()[0], "link text");
+    let (address, _) = screen.address_at(0, 0).unwrap();
+    assert!((4000..5000).contains(&address.len()), "{} long", address.len());
+    screen.feed(b"\r\n\x1b]0;never ended\r\nstill the title\x18gone on");
+    assert_eq!(screen.text()[1], "gone on", "what ends one is still seen");
+}
+
+#[test]
+fn a_letter_does_not_collect_accents_without_end() {
+    let mut screen = screen("");
+    screen.feed(b"a");
+    let marks = "\u{301}".repeat(100_000);
+    for _ in 0..22 {
+        screen.feed(marks.as_bytes());
+    }
+    screen.feed(b"b");
+    let rows = screen.rows();
+    assert!(rows[0][0].text.chars().count() < 20, "{} characters in one cell", rows[0][0].text.chars().count());
+    assert!(screen.all_text().chars().count() < 250_000, "they are kept all the same");
+}
+
+#[test]
+fn a_question_that_was_held_back_in_earlier_output_is_not_answered() {
+    let mut screen = screen("");
+    screen.replay(b"before\x1b[?2026h\x1b[c\x1b[6n after");
+    assert_eq!(screen.held_until(), None);
+    assert!(screen.release().is_empty());
+    assert_eq!(screen.text()[0], "before after");
+}

@@ -139,7 +139,7 @@ impl Board {
                     board.request(Request::Settings, |board, answer, window, cx| board.take_settings(answer, window, cx));
                 }
             }
-            board.fill_fields(cx);
+            board.fill_fields(false, window, cx);
         });
         if let Some(Dialog::Settings(page)) = &mut self.dialog {
             page.problem.clear();
@@ -187,10 +187,10 @@ impl Board {
         for start in self.config.start.clone() {
             self.add_start(&start, window, cx);
         }
-        self.fill_fields(cx);
+        self.fill_fields(true, window, cx);
         self.request(Request::Settings, |board, answer, window, cx| {
             board.take_settings(answer, window, cx);
-            board.fill_fields(cx);
+            board.fill_fields(false, window, cx);
         });
         self.request(Request::Agents, |board, answer, _, cx| board.take_agents(answer, cx));
     }
@@ -206,8 +206,19 @@ impl Board {
         })
     }
 
-    /// Shows in every field what is saved, apart from the one that is being typed into.
-    fn fill_fields(&mut self, cx: &mut Context<Self>) {
+    /// Saves what was typed and not entered, for when the page is about to close.
+    pub(crate) fn save_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Settings(page)) = &self.dialog else { return };
+        let fields = [(For::Size, &page.size), (For::Zoom, &page.zoom), (For::Scrollback, &page.scrollback), (For::Font, &page.font), (For::Shell, &page.shell), (For::Editor, &page.editor)];
+        let typed = fields.into_iter().find(|(_, field)| field.read(cx).focus.is_focused(window)).map(|(what, field)| (what, field.read(cx).text().trim().to_string()));
+        match typed {
+            Some((what, text)) => self.save_field(what, &text, window, cx),
+            None => self.save_starts(window, cx),
+        }
+    }
+
+    /// Shows in every field what is saved. `all` includes the one that is being typed into.
+    fn fill_fields(&mut self, all: bool, window: &Window, cx: &mut Context<Self>) {
         let config = &self.config;
         let Some(Dialog::Settings(page)) = &self.dialog else { return };
         for (field, text) in [
@@ -218,7 +229,9 @@ impl Board {
             (&page.shell, args::join(&config.shell)),
             (&page.editor, args::join(&config.editor)),
         ] {
-            field.update(cx, |field, cx| field.set_text(&text, cx));
+            if all || !field.read(cx).focus.is_focused(window) {
+                field.update(cx, |field, cx| field.set_text(&text, cx));
+            }
         }
         cx.notify();
     }
@@ -244,7 +257,7 @@ impl Board {
         if let Some((name, value)) = change {
             self.change_setting(name, value, window, cx);
         }
-        self.fill_fields(cx);
+        self.fill_fields(true, window, cx);
     }
 
     fn step_setting(&mut self, what: For, by: f32, window: &mut Window, cx: &mut Context<Self>) {
@@ -394,7 +407,7 @@ impl Board {
         let list = known.iter().map(|known| SharedString::from(*known)).collect();
         let list = self.choices(id, list, None, cx, move |board, at, window, cx| {
             board.change_setting(id, json!(args::split(known[at])), window, cx);
-            board.fill_fields(cx);
+            board.fill_fields(true, window, cx);
         });
         div()
             .w_full()
@@ -402,7 +415,7 @@ impl Board {
             .flex_col()
             .child(
                 div().flex().items_center().gap(px(4.0)).child(field.clone()).child(
-                    sign(id, "caret", "Show the usual ones", look).on_click(cx.listener(move |board, _, _, cx| board.open_choices(id, !open, cx))),
+                    sign(id, "caret", "Show the usual ones", look).on_click(cx.listener(move |board, _, window, cx| if open { board.close_choices(window, cx) } else { board.open_choices(id, window, cx) })),
                 ),
             )
             .children(list)
@@ -422,12 +435,12 @@ impl Board {
                 .flex()
                 .items_center()
                 .map(|tab| if on { tab.bg(look.selected).font_weight(FontWeight::MEDIUM) } else { tab.text_color(look.soft_text).hover(move |style| style.bg(hover)) })
-                .on_click(cx.listener(move |board, _, _, cx| {
+                .on_click(cx.listener(move |board, _, window, cx| {
+                    board.close_choices(window, cx);
                     if let Some(Dialog::Settings(page)) = &mut board.dialog {
                         (page.page, page.listening) = (at, None);
                         page.scroll.set_offset(Point::default());
                     }
-                    board.choosing = None;
                     cx.notify();
                 }))
                 .child(*name)

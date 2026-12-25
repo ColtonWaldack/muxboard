@@ -3,9 +3,16 @@
 use crate::check;
 use crate::hidden::*;
 use anyhow::{ensure, Context as _, Result};
-use gpui::{point, px, AppContext as _, InputEvent as _, MouseButton, ScrollDelta, ScrollEvent};
+use gpui::{point, px, AppContext as _, InputEvent as _, Keystroke, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent};
 use muxboard_window::alerts::Effect;
 use std::path::Path;
+
+/// Turns the wheel, by lines as the system reports them.
+fn wheel(on: &mut Hidden, position: Point<Pixels>, lines: f32) -> Result<()> {
+    let turned = ScrollEvent { position, delta: ScrollDelta::Lines(point(0.0, lines)), ..Default::default() };
+    on.cx.update_window(on.window.into(), |_, window, cx| window.dispatch_event(turned.to_platform_input(), cx))?;
+    on.draw()
+}
 
 pub async fn run(on: &mut Hidden) -> Result<()> {
     let root = on.daemon.as_ref().context("no background process")?.root.clone();
@@ -81,6 +88,8 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
             on.mouse(Mouse::Drag, above, PLAIN)?;
             on.draw()?;
         }
+        let before = on.with(|board, _, _| board.panes[&pane].screen.scrolled().0)?;
+        on.until("it to scroll on by itself", |board, _| board.panes[&pane].screen.scrolled().0 > before).await?;
         on.mouse(Mouse::Up, above, PLAIN)?;
         let (scrolled, selected) = on.with(|board, _, _| (board.panes[&pane].screen.scrolled().0, board.panes[&pane].screen.selected_text().unwrap_or_default()))?;
         ensure!(scrolled > 5 && selected.contains("row 50 x"), "scrolled {scrolled}, selected {selected:?}");
@@ -90,9 +99,17 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
     check!("the wheel and the bar at the edge scroll back, and typing returns to the end", {
         let at = on.pane_place(pane)?;
         on.with(|board, _, _| board.panes.get_mut(&pane).unwrap().screen.scroll_to_end())?;
-        let up = ScrollEvent { position: at, delta: ScrollDelta::Lines(point(0.0, 2.0)), ..Default::default() };
-        on.cx.update_window(on.window.into(), |_, window, cx| window.dispatch_event(up.to_platform_input(), cx))?;
-        ensure!(on.with(|board, _, _| board.panes[&pane].screen.scrolled().0)? == 6, "two notches are six rows");
+        let scrolled = |on: &mut Hidden| on.with(|board, _, _| board.panes[&pane].screen.scrolled().0);
+        // Windows has counted the lines for a notch already.
+        wheel(on, at, if WINDOWS { 6.0 } else { 2.0 })?;
+        ensure!(scrolled(on)? == 6, "two notches are {} rows", scrolled(on)?);
+        wheel(on, at, u32::MAX as f32)?;
+        let rows = on.with(|board, _, _| board.panes[&pane].screen.size().1)?;
+        ensure!(scrolled(on)? <= 6 + rows, "a notch is {} rows", scrolled(on)?);
+        on.press("shift+pagedown shift+pagedown shift+pagedown")?;
+        ensure!(scrolled(on)? == 0, "not down again");
+        on.press("shift+pageup")?;
+        ensure!(scrolled(on)? == rows - 1, "a page is {} of {rows} rows", scrolled(on)?);
         let area = on.with(|board, _, _| board.panes[&pane].area)?;
         let bar = area.right() + px(8.0);
         on.drag(point(bar, area.bottom() - px(20.0)), point(bar, area.top() + px(2.0)))?;
@@ -114,6 +131,12 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
             let two = "echo ('one'+'-ran')\necho ('two'+'-ran')\n";
             paste(on, two)?;
             on.until("the question", |board, _| title(board) == "Paste and run 2 lines?").await?;
+            on.press("escape")?;
+            // A line can end in more ways than one, and there can be a lot of blank space before that.
+            paste(on, &format!("echo ('one'+'-ran'){}\recho ('two'+'-ran')\r", " ".repeat(300)))?;
+            on.until("the question", |board, _| title(board) == "Paste and run 2 lines?").await?;
+            let body = on.with(|board, _, _| board.question.as_ref().map(|question| question.body.to_string()))?.unwrap_or_default();
+            ensure!(body.contains("('one'+'-ran')\necho ('two'"), "it shows {body:?}");
             on.press("escape")?;
             sleep(300, &on.cx).await;
             ensure!(!on.text(pane)?.contains("-ran"), "it ran without an answer");
@@ -141,8 +164,28 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         ensure!(on.with(|board, _, _| count(board))?.1 == 0, "there is none of those");
         on.press("escape")?;
         ensure!(on.with(|board, _, _| board.find.is_none())?, "the field stayed");
-        on.runs("typing", "-again").await
+        on.runs("typing", "-again").await?;
+        // Going to another pane ends it as well, and takes the keyboard along.
+        on.press(if WINDOWS { "ctrl+shift+f" } else { "cmd+f" })?;
+        on.press(if WINDOWS { "alt+shift+=" } else { "cmd+d" })?;
+        on.until("the new pane in front", |board, _| panes_on_screen(board) == 2 && board.front != Some(pane)).await?;
+        ensure!(on.with(|board, _, _| board.find.is_none())?, "it is still finding");
+        on.prompt().await?;
+        on.runs("typed", "-elsewhere").await?;
+        on.press(if WINDOWS { "ctrl+shift+w" } else { "cmd+w" })?;
+        on.until("one pane", |board, _| panes_on_screen(board) == 1).await
     });
+
+    if WINDOWS {
+        check!("Alt Gr types its characters, and Alt+F4 is left to Windows", {
+            let modifiers = Modifiers { control: true, alt: true, ..Default::default() };
+            on.stroke(Keystroke { modifiers, key: "7".into(), key_char: Some("{".into()) })?;
+            on.until("the character", |board, _| board.panes[&pane].screen.text().iter().any(|line| line.trim_end().ends_with('{'))).await?;
+            on.press("backspace")?;
+            ensure!(!on.stroke(stroke("alt+f4"))?, "it was taken");
+            Ok(())
+        });
+    }
 
     check!("the text grows and shrinks, and keeps its size when the window is opened again", {
         let columns = |on: &mut Hidden| -> Result<usize> {
@@ -239,15 +282,26 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         on.mouse(Mouse::Move, at, PLAIN)?;
         let goal = on.with(|board, _, _| board.hovered.as_ref().map(|hovered| hovered.goal.clone()))?;
         ensure!(goal == Some(muxboard_window::pointer::Goal::Address("https://evil.example/".into())), "it says {goal:?}");
-        Ok(())
+        on.enter(if WINDOWS { "1..80 | % { \"row $_ x\" }" } else { "seq -f 'row %g x' 80" })?;
+        on.shows(pane, "row 80 x").await?;
+        on.prompt().await?;
+        let long = format!("\r\n\x1b]8;;https://bank.example&{}@evil.example/\x1b\\see this\x1b]8;;\x1b\\ \r\n", "a".repeat(300));
+        on.with(|board, window, cx| board.take(muxboard_window::link::Arrived::Output { pane, data: long.into_bytes() }, window, cx))?;
+        let at = on.text_place(pane, "see this")?;
+        on.mouse(Mouse::Move, at, PLAIN)?;
+        ensure!(on.with(|board, _, _| board.hovered.is_some())?, "no link");
+        on.shoot("32-long-link")?;
+        wheel(on, at, 5.0)?;
+        ensure!(on.with(|board, _, _| board.hovered.is_none())?, "it is still the link that was under the mouse before");
+        wheel(on, at, -99.0)
     });
 
     if WINDOWS {
         check!("a right click copies a selection", {
-            let at = on.text_place(pane, "bank")?;
+            let at = on.text_place(pane, "row 79")?;
             on.click_at(at, Press { clicks: 2, ..PLAIN })?;
             on.click_at(at, Press { button: MouseButton::Right, ..PLAIN })?;
-            ensure!(matches!(&on.effects()?[..], [Effect::Copy(text)] if text.contains("bank")), "nothing was copied");
+            ensure!(matches!(&on.effects()?[..], [Effect::Copy(text)] if text == "row"), "nothing was copied");
             Ok(())
         });
     }

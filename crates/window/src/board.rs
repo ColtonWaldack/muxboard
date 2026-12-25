@@ -80,10 +80,16 @@ pub struct Board {
     pub question: Option<Question>,
     /// The list of choices that is open in a dialog.
     pub choosing: Option<&'static str>,
+    /// That list, its line that has the keyboard at first, and what had it before.
+    pub(crate) list: FocusHandle,
+    pub(crate) first_choice: FocusHandle,
+    pub(crate) opener: Option<FocusHandle>,
     pub find: Option<Find>,
     pub notice: Option<Notice>,
 
     pub(crate) dragging: Option<Dragging>,
+    /// Scrolls on while a selection is held beyond the edge.
+    pub(crate) selecting: Option<Task<()>>,
     pub hovered: Option<Hovered>,
     pub(crate) line_links: Option<LineLinks>,
     /// The cell the mouse was last in, so that moving within it says nothing new.
@@ -124,6 +130,8 @@ impl Board {
                 cx.notify();
             }),
             cx.observe_window_appearance(window, |board, window, cx| board.apply(board.config.clone(), window, cx)),
+            // What had the keyboard is gone. Without this, no key would arrive any more.
+            cx.on_focus_lost(window, |board, window, cx| board.settle_focus(window, cx)),
         ];
         let config = Config::default();
         let look = Look::new(config.theme, window.appearance());
@@ -152,9 +160,13 @@ impl Board {
             dialog: None,
             question: None,
             choosing: None,
+            list: cx.focus_handle(),
+            first_choice: cx.focus_handle().tab_stop(true).tab_index(0),
+            opener: None,
             find: None,
             notice: None,
             dragging: None,
+            selecting: None,
             hovered: None,
             line_links: None,
             cell: None,
@@ -373,6 +385,7 @@ impl Board {
         if front != self.front {
             self.say_focused(false);
             self.front = front;
+            self.find = None; // It was for the other pane.
             self.tell_focus(self.is_in_use(window));
         }
     }
@@ -468,6 +481,9 @@ impl Board {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let held = stroke.modifiers;
+        if cfg!(windows) && held.alt && stroke.key == "f4" {
+            return; // Windows closes the window if nobody else takes it.
+        }
         if self.covered() {
             return self.dialog_key(stroke, window, cx);
         }
@@ -480,7 +496,9 @@ impl Board {
             self.leave_field(window, cx);
             return cx.stop_propagation();
         }
-        let chord = Chord::pressed(&stroke.key, held.control, held.alt, held.shift, held.platform);
+        // Alt Gr is Ctrl and Alt together, and what it types is not a shortcut.
+        let types = !MAC && held.control && held.alt && stroke.key_char.is_some();
+        let chord = Chord::pressed(&stroke.key, held.control, held.alt, held.shift, held.platform).filter(|_| !types);
         if let Some(action) = chord.and_then(|chord| self.keys.action(&chord)) {
             self.run(action, window, cx);
         } else if typing || !self.clipboard_key(stroke, window, cx) && !self.press(stroke, cx) {
@@ -496,16 +514,16 @@ impl Board {
         self.settle_focus(window, cx);
     }
 
-    /// Ctrl+C and Ctrl+V as other programs have them. Without a selection Ctrl+C is for the
-    /// program in the terminal.
+    /// Ctrl+C and Ctrl+V as other programs have them, and the older Ctrl+Insert and Shift+Insert.
+    /// Without a selection Ctrl+C is for the program in the terminal.
     fn clipboard_key(&mut self, stroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let held = stroke.modifiers;
-        if MAC || !held.control || held.alt || held.shift || held.platform {
+        if MAC || held.control == held.shift || held.alt || held.platform {
             return false;
         }
-        match stroke.key.as_str() {
-            "c" => self.front.is_some_and(|pane| self.copy(pane, cx)),
-            "v" => {
+        match (stroke.key.as_str(), held.control) {
+            ("c" | "insert", true) => self.front.is_some_and(|pane| self.copy(pane, cx)),
+            ("v", true) | ("insert", false) => {
                 self.paste_clipboard(window, cx);
                 true
             }

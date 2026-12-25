@@ -191,6 +191,13 @@ pub fn program_name(pane: &Pane) -> String {
     pane.running.clone().or_else(program).unwrap_or_else(|| "shell".to_string())
 }
 
+/// Whether the pane is in the old command prompt of Windows, which has quotes of its own. `shell`
+/// is the user's.
+pub fn is_command_prompt(pane: &Pane, shell: &[String]) -> bool {
+    let program = pane.running.as_ref().or(pane.command.first()).or(shell.first());
+    program.is_some_and(|program| without_exe(&base_name(program)).eq_ignore_ascii_case("cmd"))
+}
+
 /// Whether an agent runs in the pane.
 pub fn is_agent(pane: &Pane) -> bool {
     let name = command_name(pane.running.as_deref().unwrap_or_default());

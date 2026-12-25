@@ -63,13 +63,6 @@ impl Board {
         }
     }
 
-    /// Going to another pane ends finding in this one.
-    pub(crate) fn close_find_elsewhere(&mut self, pane: Id, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find.as_ref().is_some_and(|find| find.pane != pane) {
-            self.close_find(window, cx);
-        }
-    }
-
     /// Looks for what was typed. `anew` starts at the newest match, else it stays where it was,
     /// counted from the newest.
     fn search(&mut self, anew: bool, cx: &mut Context<Self>) {
@@ -85,6 +78,8 @@ impl Board {
                 Some(place) => pane.screen.show(place),
                 None => pane.screen.scroll_to_end(),
             }
+            let pane = find.pane;
+            self.scrolled(pane);
         }
         cx.notify();
     }
@@ -102,6 +97,8 @@ impl Board {
         if let Some(pane) = self.panes.get_mut(&find.pane) {
             pane.screen.show(&find.found[find.at]);
         }
+        let pane = find.pane;
+        self.scrolled(pane);
         cx.notify();
     }
 

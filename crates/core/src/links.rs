@@ -1,6 +1,7 @@
 //! Finds web addresses and file names in a line of terminal text, and writes file names the way a
 //! shell reads them. Whether a file exists is for the daemon to say.
 
+use crate::project::is_invisible;
 use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -158,9 +159,40 @@ fn looks_like_file(name: &str) -> bool {
     (folder || ending) && !name.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
-/// A path as it has to be typed in a pane whose folder is `cwd`. None for one with control
-/// characters, which could run something.
-pub fn quote_path(path: &str, windows: bool, cwd: &str) -> Option<String> {
+/// The longest address that is shown whole.
+const LONGEST_SHOWN: usize = 120;
+
+/// Leaves out the middle of a text that is too long.
+pub fn shorten(text: &str, most: usize) -> String {
+    let count = text.chars().count();
+    if count <= most {
+        return text.to_string();
+    }
+    let half = most / 2;
+    text.chars().take(half).chain(['…']).chain(text.chars().skip(count - half)).collect()
+}
+
+/// An address or a path as it is shown before it is opened. If an address could pass for another
+/// one, because it is long or has a name in front of its host, the host comes first.
+pub fn shown(address: &str) -> String {
+    let address: String = address.chars().filter(|c| !is_invisible(*c)).collect();
+    let short = shorten(&address, LONGEST_SHOWN);
+    let Some(rest) = address.strip_prefix("https://").or(address.strip_prefix("http://")) else { return short };
+    // Browsers take a backslash for a slash, and any number of them.
+    let host = rest.trim_start_matches(['/', '\\']).split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let real = host.rsplit('@').next().unwrap_or_default();
+    if real == host && short == address {
+        return address;
+    }
+    // Who a host belongs to is at its end.
+    let skipped = real.chars().count().saturating_sub(LONGEST_SHOWN / 2);
+    let end: String = real.chars().skip(skipped).collect();
+    format!("{}{end}: {short}", if skipped > 0 { "…" } else { "" })
+}
+
+/// A path as it has to be typed in a pane whose folder is `cwd`, and that may be in the old command
+/// `prompt` of Windows. None for one with control characters, which could run something.
+pub fn quote_path(path: &str, windows: bool, cwd: &str, prompt: bool) -> Option<String> {
     const WSL: &str = r"\\wsl.localhost\";
     let in_wsl = |path: &str| path.get(..WSL.len()).is_some_and(|start| start.eq_ignore_ascii_case(WSL));
     if path.contains(|c: char| c.is_control()) {
@@ -169,7 +201,8 @@ pub fn quote_path(path: &str, windows: bool, cwd: &str) -> Option<String> {
     if windows && !in_wsl(cwd) {
         // PowerShell also takes the curly ones for quotes.
         let special = |c: char| matches!(c, '$' | '`' | '\u{2018}'..='\u{201f}');
-        if !path.contains(special) {
+        // The old command prompt knows only the straight ones, which no name can have in it.
+        if prompt || !path.contains(special) {
             return Some(format!("\"{path}\""));
         }
         let twice = |c: char| matches!(c, '\'' | '\u{2018}'..='\u{201b}');
@@ -252,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_dropped_file_is_typed_so_that_the_shell_takes_it_as_one_name() {
-        let typed = |path, windows, cwd| quote_path(path, windows, cwd).unwrap();
+        let typed = |path, windows, cwd| quote_path(path, windows, cwd, false).unwrap();
         assert_eq!(typed("/Users/x/my file (1).png", false, "/Users/x"), r"/Users/x/my\ file\ \(1\).png");
         assert_eq!(typed("/Users/x/größe.md", false, "/Users/x"), "/Users/x/größe.md");
         assert_eq!(typed("/tmp/$(rm x)`y`'z", false, "/"), r"/tmp/\$\(rm\ x\)\`y\`\'z");
@@ -263,6 +296,23 @@ mod tests {
         assert_eq!(typed("C:\\a\u{2019};calc;\u{2018}b", true, r"C:\code"), "'C:\\a\u{2019}\u{2019};calc;\u{2018}\u{2018}b'");
         assert_eq!(typed(r"C:\a b\c.png", true, r"\\wsl.localhost\Ubuntu\home"), r"/mnt/c/a\ b/c.png");
         assert_eq!(typed(r"\\wsl.localhost\Ubuntu\home\x", true, r"\\wsl.localhost\Ubuntu\home"), "/home/x");
-        assert_eq!(quote_path("/tmp/a\nrm -rf x", false, "/"), None, "a line break would run what follows it");
+        assert_eq!(quote_path("/tmp/a\nrm -rf x", false, "/", false), None, "a line break would run what follows it");
+        assert_eq!(quote_path("C:\\a$&calc&.txt", true, "C:\\", true).unwrap(), "\"C:\\a$&calc&.txt\"");
+    }
+
+    #[test]
+    fn an_address_that_could_pass_for_another_says_its_host_first() {
+        for plain in ["https://example.com/a?b=c@d", "http://localhost:3000", "file:///C:/a/b.txt", "/home/sam/a.rs:12"] {
+            assert_eq!(shown(plain), plain);
+        }
+        assert_eq!(shown("https://bank.example@evil.example/x"), "evil.example: https://bank.example@evil.example/x");
+        assert_eq!(shown("https:///\\evil.example\\@bank.example"), "https:///\\evil.example\\@bank.example");
+        assert_eq!(shown("https://a.example/\u{202e}gpj"), "https://a.example/gpj");
+        let long = shown(&format!("https://bank.example&{}@evil.example/", "a".repeat(400)));
+        assert!(long.starts_with("evil.example: https://bank.example&aaa") && long.chars().count() < 150, "{long}");
+        let deep = shown(&format!("https://bank.example.{}evil.example/x", "a.".repeat(200)));
+        assert!(deep.starts_with("…") && deep.split(": ").next().unwrap().ends_with("a.evil.example"), "{deep}");
+        let path = shown(&format!("/{}/name.rs:7", "deep/".repeat(80)));
+        assert!(path.starts_with("/deep/") && path.ends_with("deep//name.rs:7"), "{path}");
     }
 }

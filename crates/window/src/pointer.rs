@@ -13,6 +13,10 @@ use muxboard_term::{Button, Mods, Mouse, Pick, Place};
 use serde_json::Value;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::time::Duration;
+
+/// Between two steps of scrolling while a selection is held beyond the edge.
+const SCROLL_ON: Duration = Duration::from_millis(50);
 
 /// What goes on for as long as a button is held.
 #[derive(Clone, Debug)]
@@ -80,7 +84,6 @@ impl Board {
     }
 
     pub(crate) fn pressed(&mut self, pane: Id, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_find_elsewhere(pane, window, cx);
         self.focus_pane(pane, window, cx);
         self.settle_focus(window, cx);
         if event.button == MouseButton::Left && opens(event.modifiers) && self.follow_link(cx) {
@@ -154,7 +157,7 @@ impl Board {
     }
 
     /// Whether the mouse is in another cell than before.
-    fn entered_cell(&mut self, pane: Id, position: Point<Pixels>, window: &Window) -> bool {
+    pub(crate) fn entered_cell(&mut self, pane: Id, position: Point<Pixels>, window: &Window) -> bool {
         let cell = self.text_at(pane, position, window).map(|(column, row)| (pane, column.max(0.0) as usize, row));
         cell != std::mem::replace(&mut self.cell, cell)
     }
@@ -177,6 +180,7 @@ impl Board {
     fn go_on_selecting(&mut self, pane: Id, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let Some((column, row)) = self.text_at(pane, position, window) else { return };
         let height = self.letters(window).cell.height;
+        let id = pane;
         let Some(pane) = self.panes.get_mut(&pane) else { return };
         // Beyond the top or the bottom it scrolls, faster the further away it is.
         let beyond = if position.y < pane.area.top() {
@@ -186,28 +190,41 @@ impl Board {
         } else {
             0
         };
-        if beyond != 0 && !pane.screen.full_screen() {
+        let scrolls = beyond != 0 && !pane.screen.full_screen();
+        if scrolls {
             pane.screen.scroll(beyond);
         }
         pane.screen.select_to(column, row);
+        // It goes on while the mouse is held still there.
+        self.selecting = scrolls.then(|| {
+            cx.spawn_in(window, async move |board, cx| {
+                cx.background_executor().timer(SCROLL_ON).await;
+                let _ = board.update_in(cx, |board, window, cx| {
+                    if matches!(board.dragging, Some(Dragging::Selecting(selecting)) if selecting == id) {
+                        board.go_on_selecting(id, position, window, cx);
+                    }
+                });
+            })
+        });
         cx.notify();
     }
 
     /// Scrolls to where the mouse is along the edge of a pane.
-    pub(crate) fn scroll_to(&mut self, pane: Id, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(pane) = self.panes.get_mut(&pane) else { return };
+    pub(crate) fn scroll_to(&mut self, id: Id, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get_mut(&id) else { return };
         let (offset, history) = pane.screen.scrolled();
         let rows = pane.screen.size().1;
         let part = ((position.y - pane.area.top()) / pane.area.size.height).clamp(0.0, 1.0);
         // The middle of the part that is seen goes to the mouse.
         let above = (part * (history + rows) as f32 - rows as f32 / 2.0).clamp(0.0, history as f32);
         pane.screen.scroll(history as i32 - above.round() as i32 - offset as i32);
+        self.scrolled(id);
         cx.notify();
     }
 
     // ---------- links ----------
 
-    fn look_for_link(&mut self, pane: Id, cx: &mut Context<Self>) {
+    pub(crate) fn look_for_link(&mut self, pane: Id, cx: &mut Context<Self>) {
         let before = self.hovered.clone();
         self.hovered = self.link_at_mouse(pane);
         if self.hovered != before {
@@ -265,7 +282,7 @@ impl Board {
                     path.into_iter().for_each(|path| board.effect(Effect::OpenPath { path, line: None }, cx));
                 });
             }
-            Goal::Address(address) => self.tell(format!("muxboard does not open this kind of address: {address}"), cx),
+            Goal::Address(address) => self.tell(format!("muxboard does not open this kind of address: {}", links::shown(&address)), cx),
         }
         true
     }
@@ -273,10 +290,10 @@ impl Board {
     /// Says how to open a link, and where it leads, which its text may not say.
     pub(crate) fn link_hint(&self, hovered: &Hovered) -> String {
         let goal = match &hovered.goal {
-            Goal::Address(address) => address.clone(),
+            Goal::Address(address) => links::shown(address),
             Goal::File { path, line } => {
                 let line = line.map(|line| format!(":{line}")).unwrap_or_default();
-                format!("{}{line}", muxboard_core::status::display_path(&path.to_string_lossy(), &self.home))
+                links::shown(&format!("{}{line}", muxboard_core::status::display_path(&path.to_string_lossy(), &self.home)))
             }
         };
         format!("{}click to open {goal}", if MAC { "⌘" } else { "Ctrl+" })
@@ -287,7 +304,8 @@ impl Board {
     /// Types the names of dropped files into a pane.
     pub fn drop_files(&mut self, id: Id, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.model.panes.get(&id) else { return };
-        let names: Vec<String> = paths.iter().filter_map(|path| quote_path(&path.to_string_lossy(), cfg!(windows), &pane.cwd)).collect();
+        let prompt = muxboard_core::status::is_command_prompt(pane, &self.config.shell);
+        let names: Vec<String> = paths.iter().filter_map(|path| quote_path(&path.to_string_lossy(), cfg!(windows), &pane.cwd, prompt)).collect();
         self.focus_pane(id, window, cx);
         self.settle_focus(window, cx);
         if !names.is_empty() {

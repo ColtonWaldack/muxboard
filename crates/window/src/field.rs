@@ -197,7 +197,8 @@ impl Field {
                 cx.emit(FieldEvent::Entered { shift: held.shift });
                 true
             }
-            "c" | "x" if main && !held.shift => {
+            // With Shift as well, as that is how terminals copy and paste.
+            "c" | "x" if main => {
                 let selected = self.line.text[self.line.selected()].to_string();
                 if !selected.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(selected));
@@ -207,7 +208,7 @@ impl Field {
                 }
                 true
             }
-            "v" if main && !held.shift => {
+            "v" if main => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     self.line.put(&text);
                 }

@@ -28,7 +28,7 @@ use muxboard_core::paths;
 /// What the window calls itself when it connects to the background process.
 pub const CLIENT: &str = "app";
 
-actions!(muxboard, [Quit, Hide, Minimize]);
+actions!(muxboard, [Quit, Hide, HideOthers, ShowAll, Minimize, FullScreen, About]);
 
 pub fn run() {
     gpui_platform::application().with_assets(ui::Icons).run(|cx| {
@@ -89,10 +89,28 @@ fn follow(window: WindowHandle<Board>, cx: &mut App) {
     });
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(move |_: &Minimize, cx| drop(window.update(cx, |_, window, _| window.minimize_window())));
-    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-h", Hide, None), KeyBinding::new("cmd-m", Minimize, None)]);
+    cx.on_action(move |_: &FullScreen, cx| drop(window.update(cx, |_, window, _| window.toggle_fullscreen())));
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(move |_: &About, cx| drop(window.update(cx, |board, _, cx| board.tell(format!("muxboard {}", env!("CARGO_PKG_VERSION")), cx))));
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("ctrl-cmd-f", FullScreen, None),
+    ]);
     cx.set_menus([
-        Menu::new("muxboard").items([MenuItem::action("Hide muxboard", Hide), MenuItem::separator(), MenuItem::action("Quit muxboard", Quit)]),
-        Menu::new("Window").items([MenuItem::action("Minimize", Minimize)]),
+        Menu::new("muxboard").items([
+            MenuItem::action("About muxboard", About),
+            MenuItem::separator(),
+            MenuItem::action("Hide muxboard", Hide),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
+            MenuItem::separator(),
+            MenuItem::action("Quit muxboard", Quit),
+        ]),
+        Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Full Screen", FullScreen)]),
     ]);
 }
 

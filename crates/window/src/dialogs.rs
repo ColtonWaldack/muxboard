@@ -69,6 +69,7 @@ impl Board {
 
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.choosing = None;
+        self.save_fields(window, cx);
         if self.dialog.take().is_some() {
             self.settle_focus(window, cx);
         }
@@ -89,8 +90,13 @@ impl Board {
         }
         if self.choosing.is_some() {
             return match key {
-                "escape" => self.choosing = None,
-                "tab" | "up" | "down" => self.step_focus(back, window, cx),
+                "escape" => self.close_choices(window, cx),
+                "tab" | "up" | "down" => {
+                    self.step_focus(back, window, cx);
+                    if !self.list.contains_focused(window, cx) {
+                        self.step_focus(!back, window, cx); // It ends where the list does.
+                    }
+                }
                 _ => {}
             };
         }
@@ -227,7 +233,7 @@ impl Board {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .on_click(cx.listener(move |board, _, _, cx| board.open_choices(id, !open, cx)))
+                    .on_click(cx.listener(move |board, _, window, cx| if open { board.close_choices(window, cx) } else { board.open_choices(id, window, cx) }))
                     .child(div().flex_1().min_w_0().truncate().child(shown))
                     .child(icon("caret", 10.0, look.faint_text)),
             )
@@ -235,9 +241,21 @@ impl Board {
             .into_any_element()
     }
 
-    pub(crate) fn open_choices(&mut self, id: &'static str, open: bool, cx: &mut Context<Self>) {
-        self.choosing = open.then_some(id);
+    pub(crate) fn open_choices(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.choosing = Some(id);
+        self.opener = window.focused(cx);
+        self.first_choice.focus(window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn close_choices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.choosing.take().is_some() {
+            match self.opener.take() {
+                Some(opener) => opener.focus(window, cx),
+                None => self.settle_focus(window, cx),
+            }
+            cx.notify();
+        }
     }
 
     /// The list of choices while it is open. It belongs below what opens it.
@@ -265,17 +283,18 @@ impl Board {
                 .gap(px(8.0))
                 .hover(move |style| style.bg(hover))
                 .on_click(cx.listener(move |board, _, window, cx| {
-                    board.choosing = None;
+                    board.close_choices(window, cx);
                     choose(board, at, window, cx);
                     cx.notify();
                 }))
                 .child(div().size(px(12.0)).flex_none().children((chosen == Some(at)).then(|| icon("check", 12.0, look.text))))
                 .child(div().min_w_0().truncate().child(name));
-            lines.push(line);
+            lines.push(if at == chosen.unwrap_or(0) { line.track_focus(&self.first_choice) } else { line });
         }
         let list = sheet(look)
             .id("choices")
             .role(Role::ListBox)
+            .track_focus(&self.list)
             .occlude()
             .min_w(px(200.0))
             .max_w(px(360.0))
@@ -287,7 +306,7 @@ impl Board {
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // When the button is let go, so that a click on what opened it closes it as well.
-            .on_mouse_up_out(MouseButton::Left, cx.listener(move |board, _, _, cx| board.open_choices(id, false, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|board, _, window, cx| board.close_choices(window, cx)))
             .children(lines);
         let list = deferred(anchored().snap_to_window_with_margin(px(8.0)).child(div().pt(px(4.0)).child(list))).priority(3);
         Some(div().h(Pixels::ZERO).child(list).into_any_element())

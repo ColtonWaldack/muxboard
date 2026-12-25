@@ -78,8 +78,8 @@ pub fn parse(text: &str) -> Result<Project, String> {
     Ok(project)
 }
 
-/// Characters that make a command do something else than it seems to when it is shown.
-fn is_invisible(c: char) -> bool {
+/// Characters that make a command or an address something else than it seems to be when it is shown.
+pub fn is_invisible(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
 }

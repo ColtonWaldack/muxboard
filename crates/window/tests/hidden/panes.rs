@@ -296,7 +296,10 @@ pub async fn run(on: &mut Hidden) -> Result<()> {
         on.press("enter")?;
         on.until("a running shell", |board, _| board.model.panes[&pane].exit_code.is_none()).await?;
         sleep(1500, &on.cx).await;
-        on.runs("back", "-again").await
+        on.runs("back", "-again").await?;
+        let columns = on.with(|board, _, _| board.panes[&pane].screen.size().0)?;
+        on.enter(if WINDOWS { "echo \"width=$([Console]::WindowWidth);\"" } else { "echo \"width=$(tput cols);\"" })?;
+        on.shows(pane, &format!("width={columns};")).await
     });
 
     check!("opening the window again brings back the layout and the earlier output", {

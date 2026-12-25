@@ -92,8 +92,41 @@ impl EventListener for Outbox {
     }
 }
 
+/// The longest title, link or the like that is taken in. The parser would keep any length.
+const LONGEST_TEXT: usize = 4096;
+/// More accents than this on one letter are not shown. The terminal would keep any number.
+const MOST_MARKS: usize = 16;
+/// How much text beyond ASCII comes in before letters with too many accents are looked for.
+const SWEEP: usize = 4 * 1024 * 1024;
+
+/// Where in a sequence the output is.
+#[derive(Clone, Copy)]
+enum Within {
+    Text,
+    Escape,
+    /// In a title, a link or the like (an OSC), and how far.
+    Long(usize),
+}
+
+impl Within {
+    /// Goes on by one byte. Returns whether to take it in.
+    fn takes(&mut self, byte: u8) -> bool {
+        *self = match (*self, byte) {
+            (_, 0x1b) => Within::Escape,
+            (_, 0x18 | 0x1a) => Within::Text,
+            (Within::Escape, b']') => Within::Long(0),
+            (Within::Escape, 0x00..=0x1f | 0x7f..) => Within::Escape,
+            (Within::Long(length), byte) if byte != 0x07 => Within::Long(length + 1),
+            _ => Within::Text,
+        };
+        !matches!(self, Within::Long(length) if *length > LONGEST_TEXT)
+    }
+}
+
 pub struct Screen {
     term: Term<Outbox>,
+    within: Within,
+    unswept: usize,
     parser: Processor,
     events: Receiver<Event>,
     scrollback: usize,
@@ -105,7 +138,7 @@ impl Screen {
         let (outbox, events) = channel();
         // `config` keeps programs from the clipboard: what they print can come from anywhere.
         let term = Term::new(Screen::config(scrollback), &TermSize::new(columns, rows), Outbox(outbox));
-        Screen { term, parser: Processor::new(), events, scrollback, theme }
+        Screen { term, within: Within::Text, unswept: 0, parser: Processor::new(), events, scrollback, theme }
     }
 
     fn config(scrollback: usize) -> Config {
@@ -122,8 +155,32 @@ impl Screen {
 
     /// Takes in output. Returns the terminal's answers to what the program asked in it.
     pub fn feed(&mut self, output: &[u8]) -> Vec<u8> {
-        self.parser.advance(&mut self.term, output);
+        let output: Vec<u8> = output.iter().copied().filter(|byte| self.within.takes(*byte)).collect();
+        self.parser.advance(&mut self.term, &output);
+        self.unswept += output.iter().filter(|byte| !byte.is_ascii()).count();
+        if self.unswept > SWEEP {
+            self.unswept = 0;
+            self.sweep();
+        }
         self.answers()
+    }
+
+    /// Takes accents off the letters that have too many, which would otherwise fill the memory.
+    fn sweep(&mut self) {
+        let (first, last, columns) = (self.term.topmost_line().0, self.term.bottommost_line().0, self.term.columns());
+        let grid = self.term.grid_mut();
+        for line in first..=last {
+            for column in 0..columns {
+                let cell = &mut grid[Line(line)][Column(column)];
+                let Some(marks) = cell.zerowidth().filter(|marks| marks.len() > MOST_MARKS) else { continue };
+                let kept = marks[..MOST_MARKS].to_vec();
+                let (link, underline) = (cell.hyperlink(), cell.underline_color());
+                cell.extra = None;
+                kept.into_iter().for_each(|mark| cell.push_zerowidth(mark));
+                cell.set_hyperlink(link);
+                cell.set_underline_color(underline);
+            }
+        }
     }
 
     /// Starts over with a pane's earlier output. What was asked in it was answered at the time.
@@ -131,6 +188,7 @@ impl Screen {
         let (columns, rows) = self.size();
         *self = Screen::new(columns, rows, self.scrollback, self.theme.clone());
         self.feed(output);
+        self.release(); // Else what was held back at its end would be answered later.
     }
 
     fn answers(&mut self) -> Vec<u8> {
@@ -351,6 +409,7 @@ impl Screen {
             // Alacritty keeps a tab in the cell it started from.
             let shown = if cell.c == '\t' || cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c };
             let marks = cell.zerowidth().unwrap_or_default();
+            let marks = &marks[..marks.len().min(MOST_MARKS)];
             let cells = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
             let single = cells == 1 && marks.is_empty();
             match row.last_mut() {

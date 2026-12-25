@@ -48,8 +48,11 @@ VIAddVersionKey "LegalCopyright" ""
     Abort
     nsExec::Exec '"$INSTDIR\muxboard.exe" stop'
     Pop $0
-    ; Only the window that belongs to this folder.
-    nsExec::Exec `powershell.exe -NoProfile -NonInteractive -Command "Get-Process muxboard-app -ErrorAction Ignore | Where-Object Path -eq '$INSTDIR\muxboard-app.exe' | Stop-Process -Force -PassThru | Wait-Process -Timeout 10"`
+    ; Only the window that belongs to this folder. Its name is handed over apart from the command, as
+    ; it can have an apostrophe in it.
+    System::Call 'kernel32::SetEnvironmentVariable(t "MUXBOARD_WINDOW", t "$INSTDIR\muxboard-app.exe")'
+    ; Get-Process does not say where a program is to this one, which has only 32 bits.
+    nsExec::Exec `powershell.exe -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object ExecutablePath -eq $$env:MUXBOARD_WINDOW | ForEach-Object { Stop-Process $$_.ProcessId -Force -PassThru } | Wait-Process -Timeout 10"`
     Pop $0
   ${EndIf}
 !macroend

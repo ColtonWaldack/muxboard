@@ -52,10 +52,14 @@ struct DraggedFolder {
     name: SharedString,
 }
 
-/// Before which of a folder's rows a dragged tab lands, for how far down it is held. `own` is the
-/// row it comes from, if that is in the same folder: the daemon counts without it.
-fn landing(below_heading: f32, rows: usize, own: Option<usize>) -> usize {
-    let at = ((below_heading / f32::from(px(ROW + GAP))).max(0.0) as usize).min(rows);
+/// Before which of a folder's rows a dragged tab lands, for how far down it is held.
+fn landing(below_heading: f32, rows: usize) -> usize {
+    ((below_heading / f32::from(px(ROW + GAP))).max(0.0) as usize).min(rows)
+}
+
+/// The same without the dragged tab, which is how the daemon counts. `own` is the row it comes from,
+/// if that is in the same folder.
+fn without_own(at: usize, own: Option<usize>) -> usize {
     if own.is_some_and(|own| own < at) { at - 1 } else { at }
 }
 
@@ -186,14 +190,14 @@ impl Board {
             .on_drag_move(cx.listener(move |board, held: &DragMoveEvent<DraggedTab>, _, cx| {
                 let inside = held.bounds.contains(&held.event.position);
                 let below = f32::from(held.event.position.y - held.bounds.top()) - heading;
-                let landing = inside.then(|| (place, landing(below, count, own(held.drag(cx).id))));
+                let landing = inside.then(|| (place, landing(below, count)));
                 if inside && board.landing != landing || !inside && board.landing.is_some_and(|(over, _)| over == place) {
                     board.landing = landing;
                     cx.notify();
                 }
             }))
             .on_drop(cx.listener(move |board, tab: &DraggedTab, _, cx| {
-                let index = board.landing.take().filter(|_| !closed).map_or(usize::MAX, |(_, at)| at);
+                let index = board.landing.take().filter(|_| !closed).map_or(usize::MAX, |(_, at)| without_own(at, own(tab.id)));
                 board.model.move_tab(tab.id, place, index);
                 board.send(Request::MoveTab { tab: tab.id, folder: place, index });
                 cx.notify();
@@ -761,12 +765,12 @@ fn look_over() -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use super::landing;
+    use super::{landing, without_own};
 
     #[test]
     fn a_dragged_tab_lands_on_the_row_it_is_held_over() {
-        assert_eq!([-20.0, 0.0, 28.0, 30.0, 500.0].map(|y| landing(y, 3, None)), [0, 0, 0, 1, 3]);
-        assert_eq!([0.0, 30.0, 60.0, 500.0].map(|y| landing(y, 3, Some(1))), [0, 1, 1, 2], "counted without itself");
-        assert_eq!(landing(40.0, 0, None), 0);
+        assert_eq!([-20.0, 0.0, 28.0, 30.0, 500.0].map(|y| landing(y, 3)), [0, 0, 0, 1, 3]);
+        assert_eq!([0, 1, 2, 3].map(|at| without_own(at, Some(1))), [0, 1, 1, 2]);
+        assert_eq!(landing(40.0, 0), 0);
     }
 }
